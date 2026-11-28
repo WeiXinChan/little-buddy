@@ -17,6 +17,7 @@ from uuid import uuid4
 
 from backend.v2.session import Identity, Session
 from backend.v2.budget import ResponseBudget
+from backend.v2 import animal_cards
 from backend.v2.stream_asr import RawASRLease
 from backend.v2.safety import SafetyFault, local_help
 from backend.v2.review import ReviewDecision,QualityFault
@@ -101,11 +102,14 @@ def decode(raw):
 
 
 class VoicePeer:
-    def __init__(self, socket, providers, policy, *, clock=time.monotonic, stream_asr=False):
+    def __init__(self, socket, providers, policy, *, clock=time.monotonic, stream_asr=False, animal_cards_enabled=False, wide_audio_window=False, fixed_solo_greeting=False):
         self.socket, self.providers, self.policy = socket, providers, policy
-        self.session = Session(clock)
+        self.session = Session(clock, audio_capacity=4 if wide_audio_window is True else 2)
         self.epoch, self.sequence = 0, -1
         self.capture = bytearray()
+        self.animal_cards_enabled=animal_cards_enabled is True
+        self.fixed_solo_greeting=fixed_solo_greeting is True
+        self.card_owner=None
         self.stream_asr = stream_asr is True  # opt-in server capability; no wire field
         self.stream_wake = None
         self.stream_prewake_capture = None
@@ -116,6 +120,8 @@ class VoicePeer:
         self.input_budget = ResponseBudget(clock)
         self.awaiting_input = False
         self.generation = None
+        self.response_scope = None
+        self.generation_cancel_deadlines = {}
         self.recognition = None
         self.recognition_handoff = None
         self.next_probe = None
@@ -311,6 +317,10 @@ class VoicePeer:
                 raise
             remaining = budget.remaining()
             budget.read_retry_revision = revision  # reserve before the next await
+            format_receipt=None
+            if format_repair and repair:
+                format_receipt=dict(initial_detail=contract_detail(failure),encoding='sentence_labels',validated=False)
+                self.last_plan_format_repair=format_receipt
             async with asyncio.timeout(remaining):
                 retry_function=(self.providers.repair_plan_format if format_repair else self.providers.repair_plan) if repair else function
                 retry_args=deepcopy(snapshot) if kind=='plan' else args
@@ -322,6 +332,7 @@ class VoicePeer:
             # An adapter swallowing cancellation or a changed clock cannot
             # publish a result outside the original first-response budget.
             budget.remaining()
+            if format_receipt is not None:format_receipt['validated']=True
             return result
 
     @asynccontextmanager
@@ -666,11 +677,15 @@ class VoicePeer:
 
     async def cancel_generation_task(self,task):
         if task is not None:
-            scope = self.generation_scopes.get(task)
-            if scope is not None:
-                scope.cancelled = True
-            task.cancel()
-            done, _ = await asyncio.wait({task}, timeout=.5)
+            deadline=self.generation_cancel_deadlines.get(task)
+            if deadline is None:
+                deadline=asyncio.get_running_loop().time()+.5
+                self.generation_cancel_deadlines[task]=deadline
+                task.add_done_callback(lambda done:self.generation_cancel_deadlines.pop(done,None))
+                scope = self.generation_scopes.get(task)
+                if scope is not None:scope.cancelled = True
+                task.cancel()
+            done, _ = await asyncio.wait({task}, timeout=max(0,deadline-asyncio.get_running_loop().time()))
             if not done:
                 # Never reuse an unconfirmed provider resource. Connection closes;
                 # caller/service owns eventual shutdown, no unbounded new attempts.
@@ -788,13 +803,15 @@ class VoicePeer:
                     return
                 self.prepared=None
                 if prepared is not None and event['intent']==prepared[2]:
-                    text,deadline,_,revision=prepared
+                    text,deadline,_,revision,*origin=prepared
                     if revision!=self.revision:return
                     if session.clock()>=deadline:raise WireError('response budget exhausted')
                     session.begin_turn();session.deadline=deadline
                     self.awaiting_input=False
                     await self.commands();await self.send('open',revision=self.revision)
-                    self.generation=asyncio.create_task(self.respond(text,self.epoch))
+                    response=(self.respond(text,self.epoch,solo_greeting=True) if origin==['wake_solo']
+                              else self.respond(text,self.epoch))
+                    self.generation=asyncio.create_task(response)
                 else:
                     # Confirmed stopped old reply, not a session/lease renewal.
                     session.deadline=session.progress_deadline=0
@@ -863,7 +880,8 @@ class VoicePeer:
                 self.input_budget.speech(event.get('age_ms', 0))
                 self.input_budget.remaining()
                 self.awaiting_input = True
-                await self.decision(None, 'new_turn', self.revision, self.input_budget.deadline)
+                await self.decision(None, 'new_turn', self.revision, self.input_budget.deadline,
+                                    solo_greeting=self.fixed_solo_greeting and not self.session.private_mode)
         elif kind == 'advance':
             version = event['revision']
             if type(version) is not int or version != self.revision + 1:
@@ -982,7 +1000,8 @@ class VoicePeer:
             # Observe that same task within the original .5s, never grant another .5s.
             if generation is not None and not generation.done():
                 try:
-                    done,_=await asyncio.wait({generation},timeout=max(0,.5-(asyncio.get_running_loop().time()-close_started)))
+                    deadline=self.generation_cancel_deadlines.get(generation,close_started+.5)
+                    done,_=await asyncio.wait({generation},timeout=max(0,deadline-asyncio.get_running_loop().time()))
                 except asyncio.CancelledError:done=set()
                 if not done:
                     self.quarantined=True;self.track_retired(generation)
@@ -1098,7 +1117,7 @@ class VoicePeer:
                 if following.valid() and not operation.cancelled and not owner.cancelling():
                     self.recognition = asyncio.create_task(self._analyze(data, following))
 
-    async def decision(self, text, meaning, revision, deadline):
+    async def decision(self, text, meaning, revision, deadline, *, solo_greeting=False):
         if meaning=='unknown':
             await self.finish_input_analysis(Operation(self,self.epoch,revision),outcome='semantic_unknown')
             return
@@ -1139,7 +1158,7 @@ class VoicePeer:
             return
         if meaning == 'new_turn':
             intent = uuid4().hex
-            self.prepared = (text, deadline, intent, revision)
+            self.prepared = (text, deadline, intent, revision) + (('wake_solo',) if solo_greeting else ())
         else:
             intent = ''
             self.awaiting_input = False
@@ -1164,14 +1183,19 @@ class VoicePeer:
             # Replays remain rejected by exact pending-front ID and task sequence.
             self.session.revealed.intersection_update(s.name for s in self.session.pending)
 
-    async def review(self, operation, text, *, query='', phase='whole'):
+    async def review(self, operation, text, *, query='', phase='whole',pending_guess=None,opening_segment=None):
         # Re-project current authoritative scope with this response's input,
-        # never a frozen PLAN snapshot or the unapproved candidate sentence.
+        # never replace played history with an unapproved proposal.
         operation.ensure()
         stage_timing.mark(phase+'_start',self,operation)
         try:
             function=getattr(self.providers,'review',None) or self.providers.safe
-            verdict = await self.owned(operation, function, text, operation.session.context(query=query))
+            context=operation.session.context(query=query)
+            if context.get('game',{}).get('mode')=='guess' or pending_guess is not None:
+                context['_review_turn']={'input':query,'phase':phase}
+            if pending_guess is not None:context['_pending_guess']=deepcopy(pending_guess)
+            if opening_segment is not None:context['_opening_segment']=opening_segment
+            verdict = await self.owned(operation, function, text, context)
         except SafetyFault:
             stage_timing.mark(phase+'_end',self,operation,outcome='safety_denied')
             raise
@@ -1182,20 +1206,87 @@ class VoicePeer:
         stage_timing.mark(phase+'_end',self,operation,outcome=outcome)
         if isinstance(verdict,ReviewDecision):
             if not verdict.safety_allowed:raise SafetyFault('content_blocked')
-            if not verdict.quality_allowed:raise QualityFault()
+            if not verdict.quality_allowed:raise QualityFault(phase)
         elif verdict is not True:
             # Legacy injected boolean safety providers remain fail-closed.
             raise SafetyFault('content_blocked' if verdict is False else 'review_unavailable')
 
-    def respond(self, text, epoch):
-        return self._respond(text, epoch, Operation(self, epoch))
+    @staticmethod
+    def initial_guess_candidate(plan):
+        return (isinstance(plan,dict) and plan.get('mode')=='guess' and
+                plan.get('action') in ('change','continue') and
+                plan.get('guess_role') in (None,'setter') and
+                isinstance(plan.get('secrets'),dict) and bool(plan['secrets']) and not plan.get('tools'))
+
+    def pending_guess_candidate(self,plan):
+        s=self.session
+        if not self.initial_guess_candidate(plan) or s.private_mode:return None
+        active=s.game.get('mode')=='guess'
+        if active:
+            # Only an explicit PLAN change can propose replacement. It is not
+            # authority: the reviewer must validate this turn's request first.
+            if (plan['action']!='change' or s.game.get('guess_role') not in (None,'setter') or
+                not s.secrets):return None
+        elif s.secrets:return None
+        answer=plan['secrets'].get('answer')
+        if answer is None and len(plan['secrets'])==1:answer=next(iter(plan['secrets'].values()))
+        if not isinstance(answer,str) or not 0<len(answer.strip())<=999:return None
+        return dict(mode='guess',guess_role='setter',answer=answer,rules=plan['rules'])
+
+    async def repair_initial_guess(self,operation,text,plan,revision,accepted,attempt):
+        """One unplayed fresh-riddle correction, never a safety retry or new budget."""
+        s=self.session;budget=operation.budget
+        active=s.game.get('mode')=='guess'
+        continuation=(active and s.game.get('guess_role')=='setter' and bool(s.secrets)
+                      and isinstance(text,str) and 0<len(text.strip())<=32
+                      and plan.get('action')=='continue' and plan.get('secrets')==s.secrets)
+        # A narrow retry admission, never authority to change games. The full
+        # review must independently authorize the request on both candidates.
+        new_round=(active and plan.get('action')=='change' and self.pending_guess_candidate(plan) is not None
+                   and isinstance(text,str) and text.strip().rstrip('。！？!?') in
+                   ('再给我出一个新的动物谜语吧','再出一个新的谜语','再来一题','换一道题'))
+        if active and not (continuation or new_round) or not active and s.secrets:return None
+        repair=getattr(self.providers,'repair_guess_feedback' if continuation else 'repair_new_guess' if new_round else 'repair_initial_guess',None)
+        if (not self.initial_guess_candidate(plan) or not callable(repair) or accepted is not True or
+            text is None or budget.anchor is None or s.private_mode or operation.private_mode or
+            s.pending or s.head or s.response_confirmed or self.waiting_wake or
+            budget.read_retry_revision==revision):return None
+        operation.ensure()
+        if (self.revision!=revision or self.input_budget is not budget or budget.anchor!=operation.input_anchor or
+            operation.private_mode!=s.private_mode):raise StaleOperation()
+        remaining=budget.remaining()
+        budget.read_retry_revision=revision # shared with transient/format retry, reserve before await
+        attempt['attempted']=True
+        context=s.context(query=text)
+        stage_timing.mark('plan_start',self,operation)
+        async with asyncio.timeout(remaining):
+            replacement=await self.owned(operation,repair,text,deepcopy(context))
+        operation.ensure();budget.remaining()
+        if (self.revision!=revision or self.input_budget is not budget or budget.anchor!=operation.input_anchor or
+            operation.private_mode!=s.private_mode):raise StaleOperation()
+        stage_timing.mark('plan_end',self,operation)
+        if not self.initial_guess_candidate(replacement):raise WireError('initial guess correction contract')
+        if new_round and (replacement['action']!='change' or replacement['secrets']==s.secrets or
+                          self.pending_guess_candidate(replacement) is None):raise WireError('new guess correction contract')
+        if continuation:
+            if (replacement['action']!='continue' or replacement.get('guess_role')!='setter' or
+                replacement['secrets']!=s.secrets or replacement['rules']!=s.game.get('rules') or
+                replacement['roles']!=s.game.get('roles')):raise WireError('continued guess correction contract')
+        return replacement
+
+    def respond(self, text, epoch, *, solo_greeting=False):
+        operation=Operation(self,epoch,self.revision if solo_greeting else None)
+        operation.response_revision=self.revision
+        operation.solo_greeting=solo_greeting
+        return self._respond(text, epoch, operation)
 
     async def _respond(self, text, epoch, operation):
+        solo_greeting=getattr(operation,'solo_greeting',False)
         owner = asyncio.current_task()
         self.generation_scopes[owner] = operation
         stage = 'bind'
         self.last_guess_normalization=None
-        response_revision = self.revision
+        response_revision = getattr(operation,'response_revision',self.revision)
         fact_prefetch = None
         prefetch_retired = False
         async def prefetch_facts():
@@ -1216,6 +1307,11 @@ class VoicePeer:
             return bool(done)
         try:
             operation.ensure()
+            if self.generation is owner:
+                self.response_scope=(self.session,self.session.connection,self.session.turn,epoch,response_revision)
+            if response_revision != self.revision:raise StaleOperation()
+            self.last_guess_quality_repair=None
+            self.last_plan_format_repair=None
             while self.session.player is None:
                 self.changed.clear()
                 if not self.session._output_live():
@@ -1225,14 +1321,25 @@ class VoicePeer:
             operation.ensure()
             # Unified model receives the authoritative played-only context. Supplier
             # adaptation belongs to M05; no unrestricted model-proposed facts enter it.
-            await self.compact_memory(epoch, operation)
+            if not solo_greeting:await self.compact_memory(epoch, operation)
             state = None
+            card=None
             ending=False
             image_effect=None; answer_public=False
             stage = 'input_policy'
             if getattr(self.policy, 'needs_local_help', lambda _: False)(text) is True:
                 raise SafetyFault('content_blocked')
-            if hasattr(self.providers, 'plan'):
+            if solo_greeting:
+                if text is not None or self.session.private_mode or operation.private_mode:raise StaleOperation()
+                # This single fixed utterance has no proposed facts, game or tools.
+                # The shared output loop still gates each chunk and commits on played ACK.
+                @asynccontextmanager
+                async def greeting():
+                    async def items():
+                        yield '你好呀！想聊点什么？'
+                    yield items()
+                manager=greeting()
+            elif hasattr(self.providers, 'plan'):
                 context = self.session.context(query=text or '')
                 if self.images_enabled and hasattr(self.providers,'image_catalogue'):
                     context['image_catalog']=self.providers.image_catalogue()
@@ -1241,10 +1348,14 @@ class VoicePeer:
                 # FACTS consumes only this immutable input text, never context.
                 # Existing private sessions (including shared re-planning) keep
                 # serial extraction; publication remains at the original gate.
-                if not self.session.private_mode:
+                if self.animal_cards_enabled:
+                    card=animal_cards.propose(text,self.session,self.card_owner)
+                    if card is not None:operation.revision=response_revision
+                card_topic=self.session.topic
+                if card is None and not self.session.private_mode:
                     fact_prefetch = asyncio.create_task(prefetch_facts())
                     self.track_retired(fact_prefetch)
-                plan = await self.read_request(operation, 'plan', text, context)
+                plan = card[1] if card is not None else await self.read_request(operation, 'plan', text, context)
                 self.last_guess_normalization=plan.get('_guess_normalization')
                 if epoch != self.epoch or not self.session._output_live():
                     return
@@ -1277,7 +1388,7 @@ class VoicePeer:
                     self.analysis = self.next_probe = self.prepared = None
                     self.ack_identity = None
                     self.session = Session(old.clock, ttl=old.ttl, lease=old.lease, budget=old.budget,
-                                           capacity=old.capacity, progress_timeout=old.progress_timeout)
+                                           capacity=old.capacity, audio_capacity=old.audio_capacity, progress_timeout=old.progress_timeout)
                     # A normal client stop/epoch transition then binds a fresh track.
                     # The existing request keeps its original first-response deadline.
                     if self.quarantined:
@@ -1297,7 +1408,7 @@ class VoicePeer:
                 if epoch != self.epoch or not self.session._output_live():
                     return
                 stage = 'facts'
-                if ending:
+                if ending or card is not None:
                     if not await retire_prefetch():raise WireError('fact prefetch close timeout')
                     facts = []
                 elif fact_prefetch is not None:
@@ -1312,6 +1423,7 @@ class VoicePeer:
                 accepted=True if ending else self.session.record_input(text, facts)
                 stage_timing.mark('fact_commit',self,operation,count=len(facts) if accepted is not False else 0,outcome='failed' if accepted is False else 'ok')
                 if accepted is False:
+                    card=None
                     # A real storage bound is a normal conversational branch,
                     # not a provider failure or a license to invent recollection.
                     plan.update(sentences=['我这会儿记不全前面的细节，请再告诉我这次最重要的事，我们接着玩。'],anchors={},tools=[])
@@ -1322,7 +1434,35 @@ class VoicePeer:
                     else:plan.pop('guess_role',None)
                 if ending:plan.update(tools=[],anchors={})
                 stage = 'safety'
-                await self.review(operation, ''.join(plan['sentences']), query=text or '')
+                pending_guess=self.pending_guess_candidate(plan)
+                try:
+                    if card is None:await self.review(operation, ''.join(plan['sentences']), query=text or '',pending_guess=pending_guess)
+                except QualityFault:
+                    attempt=dict(initial_whole_quality_rejected=True,attempted=False,replacement_whole_approved=False)
+                    self.last_guess_quality_repair=attempt
+                    stage='plan'
+                    replacement=await self.repair_initial_guess(operation,text,plan,response_revision,accepted,attempt)
+                    if replacement is None:
+                        stage='safety'
+                        raise
+                    plan=replacement
+                    self.last_guess_normalization=plan.get('_guess_normalization')
+                    stage='safety'
+                    pending_guess=self.pending_guess_candidate(plan)
+                    await self.review(operation, ''.join(plan['sentences']), query=text or '',pending_guess=pending_guess)
+                    attempt['replacement_whole_approved']=True
+                # Review the fresh riddle as a unit before exposing its first PCM.
+                # Subsequent turns still project their actually played history.
+                opening_preflight=(pending_guess is not None and self.session.game.get('mode')!='guess'
+                                   and len(plan['sentences'])>1)
+                if opening_preflight:
+                    for index,sentence in enumerate(plan['sentences']):
+                        if self.revision!=response_revision:raise StaleOperation()
+                        if not self.policy.segment(sentence):raise SafetyFault('content_blocked')
+                        await self.review(operation,sentence,query=text or '',phase='segment',pending_guess=pending_guess,
+                                          opening_segment=dict(sentences=list(plan['sentences']),index=index))
+                    operation.ensure()
+                    if self.revision!=response_revision:raise StaleOperation()
                 state = {k: plan[k] for k in ('mode', 'rules', 'roles', 'secrets')}
                 if plan['mode']=='guess' and 'guess_role' in plan:state['guess_role']=plan['guess_role']
                 if state['mode']=='story':
@@ -1374,9 +1514,9 @@ class VoicePeer:
                     async def items():
                         nonlocal stage
                         for sentence in plan['sentences']:
-                            if len(plan['sentences']) > 1:
+                            if len(plan['sentences']) > 1 and not opening_preflight:
                                 stage='safety'
-                                await self.review(operation, sentence, query=text or '', phase='segment')
+                                await self.review(operation, sentence, query=text or '', phase='segment',pending_guess=pending_guess)
                             yield sentence
                     yield items()
                 manager = planned()
@@ -1424,6 +1564,8 @@ class VoicePeer:
                     raise WireError('revoked')
                 await self.owned(operation, self.changed.wait)
             operation.ensure()
+            if card is not None and self.session.topic==card_topic+1 and self.session.response_confirmed:
+                self.card_owner=(self.session.session,self.session.topic,card[0])
             if ending:
                 ended=dict(session=self.session.session,turn=self.session.turn,revision=self.revision)
                 self.session.clear()
@@ -1441,7 +1583,9 @@ class VoicePeer:
             stage_timing.mark('cancel',self,operation,outcome='cancelled')
             raise
         except Exception as failure:
-            if not operation.valid():
+            # A suspended response may still close after a newer expression
+            # advances revision. Its error cannot revoke/fail that new input.
+            if not operation.valid() or self.revision != response_revision:
                 return
             try:self.last_failure = failure_observer.metadata(stage,failure)
             except BaseException:self.last_failure = dict(stage='unknown',kind='unknown',contract='unknown')
@@ -1449,7 +1593,9 @@ class VoicePeer:
             # Exception messages may contain provider content/credentials: never emit.
             self.session.interrupt()
             await self.commands()
-            if self.session is not operation.session or epoch != self.epoch or self.session.turn != operation.turn:
+            if (self.session is not operation.session or epoch != self.epoch or
+                    self.session.turn != operation.turn or self.revision != response_revision or
+                    self.closed):
                 return
             # Required facts/context failed closed: no candidate or fabricated
             # evidence may be spoken. Preserve the original last_failure above,
@@ -1473,7 +1619,16 @@ class VoicePeer:
             else:
                 if isinstance(failure,TimeoutError) or isinstance(failure,VoiceFault) and failure.code=='timeout':
                     failure_observer.timeout(self,'output_generation')
-                await self.send('failure', code=failure.code if isinstance(failure, VoiceFault) else 'timeout' if isinstance(failure, TimeoutError) else 'voice')
+                # Recovery authority requires the prefetch close proof too.
+                await retire_prefetch()
+                if (self.session is not operation.session or epoch != self.epoch or
+                        self.session.turn != operation.turn or self.revision != response_revision or self.closed):return
+                if not self.session._live() or self.session.management_paused or self.session.response_expired:return
+                # Current, confirmed response failure can use the client's
+                # existing bounded SERVER_VOICE recovery. Quarantine grants none.
+                scope={} if self.quarantined else dict(session=operation.session_id,
+                    turn=operation.turn,revision=response_revision)
+                await self.send('failure', code=failure.code if isinstance(failure, VoiceFault) else 'timeout' if isinstance(failure, TimeoutError) else 'voice',**scope)
             if self.quarantined:
                 await self.close_quarantined()
         finally:
@@ -1490,7 +1645,7 @@ class VoicePeer:
     async def audio(self, pcm, public, epoch, state=None, anchors=(), operation=None, effect=None):
         operation = operation or Operation(self, epoch)
         operation.ensure()
-        while len(self.session.pending) >= 2 or self.suspended:
+        while len(self.session.pending) >= self.session.audio_capacity or self.suspended:
             self.changed.clear()
             if epoch != self.epoch or not self.session._output_live():
                 raise WireError('revoked')
@@ -1564,6 +1719,39 @@ class VoicePeer:
             await self.send('session_end',reason='session_expired',session=session.session,turn=turn,revision=revision)
         return True
 
+    async def retire_expired_output_for_input(self):
+        """Discard expired older output, never the newer expression's budget.
+
+        Candidate speech only suspends old playback (noise can resume it). Once
+        that old output expires, it is no longer resumable; revoke/close it within
+        the existing .5s and keep the independently live incoming expression.
+        """
+        s=self.session;budget=self.input_budget;owner=self.response_scope
+        now=s.clock()
+        if (owner is None or owner[:4]!=(s,s.connection,s.turn,self.epoch) or
+            owner[4]>=self.revision or not self.suspended or
+            not self.awaiting_input or budget.anchor is None or
+            not (self.capture or self.prepared is not None and self.prepared[0] is not None) or
+            self.closed or self.quarantined or s.management_paused or not s.active or
+            now>=min(s.expires,s.heartbeat_deadline) or
+            budget.thinking_at is None and now>=budget.deadline or not s.deadline):return False
+        limit=s.progress_deadline if s.response_confirmed else s.deadline
+        if not s.response_expired and now<limit:return False
+        old=self.generation;revision=self.revision;epoch=self.epoch;anchor=budget.anchor;private=s.private_mode
+        s.interrupt() # no ACK, fact/game commit, capture clear, or new turn
+        s.deadline=s.progress_deadline=0
+        s.response_confirmed=s.response_expired=False
+        output=s.output
+        # One existing cancellation deadline; unconfirmed close quarantines.
+        await self.cancel_generation_task(old)
+        if (self.session is not s or self.epoch!=epoch or self.revision!=revision or
+            self.input_budget is not budget or budget.anchor!=anchor or
+            self.response_scope!=owner or s.connection!=owner[1] or s.turn!=owner[2] or
+            s.private_mode!=private or s.output!=output or self.closed):return True
+        if self.generation is old:self.generation=None
+        await self.commands()
+        return True
+
     async def monitor(self):
         while not self.closed:
             await asyncio.sleep(.1)
@@ -1583,6 +1771,13 @@ class VoicePeer:
                     await self.cancel_recognition()
                     await self.send('failure', code='timeout')
                     return
+            try:
+                await self.retire_expired_output_for_input()
+            except WireError:
+                if not self.quarantined:raise
+                await self.send('failure',code='voice')
+                await self.close_quarantined()
+                return
             token=self.settling_stop
             current=(self.session,self.epoch,self.revision,self.session.connection,self.session.turn,self.session.output)
             timing=(self.session.deadline,self.session.progress_deadline,self.session.response_confirmed,self.session.response_expired)
