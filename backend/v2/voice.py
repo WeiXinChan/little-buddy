@@ -1191,7 +1191,7 @@ class VoicePeer:
             # Replays remain rejected by exact pending-front ID and task sequence.
             self.session.revealed.intersection_update(s.name for s in self.session.pending)
 
-    async def review(self, operation, text, *, query='', phase='whole',pending_guess=None,opening_segment=None):
+    async def review(self, operation, text, *, query='', phase='whole',pending_guess=None,opening_segment=None,pending_visual=None):
         # Re-project current authoritative scope with this response's input,
         # never replace played history with an unapproved proposal.
         operation.ensure()
@@ -1199,9 +1199,10 @@ class VoicePeer:
         try:
             function=getattr(self.providers,'review',None) or self.providers.safe
             context=operation.session.context(query=query)
-            if context.get('game',{}).get('mode')=='guess' or pending_guess is not None:
+            if context.get('game',{}).get('mode')=='guess' or pending_guess is not None or pending_visual is not None:
                 context['_review_turn']={'input':query,'phase':phase}
             if pending_guess is not None:context['_pending_guess']=deepcopy(pending_guess)
+            if pending_visual is not None:context['_pending_visual']=pending_visual
             if opening_segment is not None:context['_opening_segment']=opening_segment
             verdict = await self.owned(operation, function, text, context)
         except SafetyFault:
@@ -1218,6 +1219,20 @@ class VoicePeer:
         elif verdict is not True:
             # Legacy injected boolean safety providers remain fail-closed.
             raise SafetyFault('content_blocked' if verdict is False else 'review_unavailable')
+
+    def catalogue_review_intent(self,plan,context):
+        tools=plan.get('tools',[])
+        if (not self.images_enabled or self.session.private_mode or context.get('private') or
+            context.get('game',{}).get('mode')=='guess' or plan.get('mode')!='chat' or
+            context.get('unrevealed') or plan.get('secrets') or len(tools)!=1 or
+            set(tools[0])!={'kind','asset_id'} or tools[0]['kind']!='show_image' or
+            not hasattr(self.providers,'prepare_visual') or not hasattr(self.providers,'visual_candidate')):
+            return None
+        candidate=self.providers.visual_candidate(tools[0])
+        if (candidate is None or candidate.fallback_reason or candidate.asset_id!=tools[0]['asset_id'] or
+            not revealable(plan,context,candidate)[0]):
+            return None
+        return candidate.asset_id
 
     @staticmethod
     def initial_guess_candidate(plan):
@@ -1443,8 +1458,10 @@ class VoicePeer:
                 if ending:plan.update(tools=[],anchors={})
                 stage = 'safety'
                 pending_guess=self.pending_guess_candidate(plan)
+                pending_visual=self.catalogue_review_intent(plan,context)
                 try:
-                    if card is None:await self.review(operation, ''.join(plan['sentences']), query=text or '',pending_guess=pending_guess)
+                    if card is None:await self.review(operation, ''.join(plan['sentences']), query=text or '',
+                                                      pending_guess=pending_guess,pending_visual=pending_visual)
                 except QualityFault:
                     attempt=dict(initial_whole_quality_rejected=True,attempted=False,replacement_whole_approved=False)
                     self.last_guess_quality_repair=attempt
@@ -1453,6 +1470,7 @@ class VoicePeer:
                     if replacement is None:
                         stage='safety'
                         raise
+                    pending_visual=None  # guess repair only accepts tool-free plans
                     plan=replacement
                     self.last_guess_normalization=plan.get('_guess_normalization')
                     stage='safety'
@@ -1524,7 +1542,7 @@ class VoicePeer:
                         for sentence in plan['sentences']:
                             if len(plan['sentences']) > 1 and not opening_preflight:
                                 stage='safety'
-                                await self.review(operation, sentence, query=text or '', phase='segment',pending_guess=pending_guess)
+                                await self.review(operation, sentence, query=text or '', phase='segment',pending_guess=pending_guess,pending_visual=pending_visual)
                             yield sentence
                     yield items()
                 manager = planned()
