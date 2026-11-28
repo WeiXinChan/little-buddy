@@ -296,6 +296,17 @@ class FeedbackCoreTest {
         r.files.fail = false; r.files.beforeWrite = null
         failure(Failure.QUARANTINED) { r.restart() }
     }
+    @Test fun confirmedDeletionIsNotReopenedByLateSubmitReceipt() = Rig().use { r ->
+        r.provider.afterAdmission = {
+            val id=r.provider.keys.single()
+            r.core.withdraw(id);r.core.drainDeletions()
+            assertEquals(FeedbackState.DELETED,r.core.list().single().state)
+        }
+        r.send()
+        assertEquals(FeedbackState.DELETED,r.core.list().single().state)
+        r.provider.enabled=false;r.core.drainDeletions();r.restart()
+        assertEquals(FeedbackState.DELETED,r.core.list().single().state)
+    }
     @Test fun deleteFailureAndPartialReceiptNeverClaimAllCopiesDeleted() = Rig().use { r ->
         val id = r.send(); r.core.withdraw(id)
         r.provider.fail = true; r.core.drainDeletions()
