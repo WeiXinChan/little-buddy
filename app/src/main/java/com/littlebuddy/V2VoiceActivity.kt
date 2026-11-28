@@ -101,7 +101,7 @@ class V2VoiceActivity : Activity() {
                             val scope=diagnosticScope();val phase=com.littlebuddy.v2.ClientPhases(scope,android.os.SystemClock::elapsedRealtime)
                             AndroidTrack(owner,execution,phase=if(!com.littlebuddy.v2.ClientPhasePort.enabled())null else {metric->
                                 phase.trackOwned(com.littlebuddy.v2.ClientPhases.Key(-1,-1,-1),metric,-1)
-                            },routeLost=route)
+                            },phaseAlive={com.littlebuddy.v2.ClientPhasePort.enabled()},routeLost=route)
                         },
                         {if(recoveryCurrent(ticket))recoveryFailed()})},android.os.SystemClock::elapsedRealtime){error("local cue cannot ACK")}
                     recoveryCue=player

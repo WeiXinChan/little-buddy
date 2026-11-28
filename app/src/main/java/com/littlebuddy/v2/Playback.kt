@@ -14,6 +14,7 @@ internal interface TrackPort {
     fun stop()
     fun ending(reason:TrackEndReason) {}
     fun contentEnded() {}
+    fun supply(point:SupplyPoint,written:Long,queueEnd:Long,base:Long,suspended:Boolean) {}
     fun release()
 }
 
@@ -64,6 +65,7 @@ internal class Playback(private val factory: () -> TrackPort, private val now: (
         if(!localAllowed(value))return // permission may change while a native accessor is in flight
         check(now()<value.deadline && position>=head && position<=written)
         head=position
+        try{native.supply(SupplyPoint.LOCAL_REFILL,written,value.pcm.size.toLong(),0,false)}catch(_:Throwable){}
         if(position>0 && !value.progressed){value.progressed=true;reportOutput(true);value.head()}
         if(local!==value || track!==native)return // synchronous cancellation wins over this tick
         if(value.offset==value.pcm.size && position==value.pcm.size.toLong()) {
@@ -152,6 +154,7 @@ internal class Playback(private val factory: () -> TrackPort, private val now: (
                 if (queue.isEmpty()) reportOutput(false)
                 if (track !== native) return
             }
+            try{native.supply(SupplyPoint.BEFORE_REFILL,written,queue.lastOrNull()?.end ?: written,nativeBase,suspended)}catch(_:Throwable){}
             if (!suspended) {
                 // At most the bounded queue (10 packets) is visited per tick.
                 // Stop on zero/partial writes; never spin waiting for native room.
@@ -168,6 +171,7 @@ internal class Playback(private val factory: () -> TrackPort, private val now: (
                     if (count < next.pcm.size - offset) break
                 }
             }
+            try{native.supply(SupplyPoint.AFTER_REFILL,written,queue.lastOrNull()?.end ?: written,nativeBase,suspended)}catch(_:Throwable){}
             // Writes, duplicate ACKs, network pings and pauses never renew this clock.
             if (queue.isNotEmpty()) check(now() - progress < 60_000)
         } catch (failure: Throwable) {
