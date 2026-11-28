@@ -8,9 +8,9 @@ import org.junit.Test
 /** Real production Playback + AndroidTrack; virtual device consumes 24kHz PCM, bounded native FIFO. */
 class SupplyControlsTest {
  private data class Result(val rows:List<TrackMetric>,val firstHead:Long,val total:Long,val stopped:Long,val emptyMs:Int,val interiorEmptyMs:Int)
- private fun run(arrivals:List<Int>,prefill:Int=1,replyDelay:Int=100,cancelAt:Int?=null,limit:Int=Int.MAX_VALUE):Result {
+ private fun run(arrivals:List<Int>,prefill:Int=1,replyDelay:Int=100,cancelAt:Int?=null,limit:Int=Int.MAX_VALUE,releaseDelay:Int=0):Result {
   val owner=Handler();val rows=mutableListOf<TrackMetric>();var now=0L;var first=-1L;var completeAt:Long?=null
-  val binding=Binding(1,"controlled",1);var stopped=-1L
+  val binding=Binding(1,"controlled",1);var stopped=-1L;var confirmed=false;var stopAt=Long.MAX_VALUE
   val player=Playback({AndroidTrack(owner,phase=rows::add,routeLost={})},{now}) {ack->
    if(ack.head>0 && first<0)first=now
    if(ack.completed && ack.head==arrivals.size*2400L && completeAt==null)completeAt=now+replyDelay
@@ -18,7 +18,7 @@ class SupplyControlsTest {
   SystemClock.now=0;player.bind(binding);val native=AudioTrack.instances.last();native.writeLimit=limit;native.expectedTotal=arrivals.size*2400
   val arrays=mutableListOf<ShortArray>();var admitted=0;var pumping=false
   try {
-   for(t in 0..2200 step 10){
+   for(t in 0..(2200+releaseDelay) step 10){
     now=t.toLong();SystemClock.now=now
     if(t>0)native.advance(10)
     while(admitted<arrivals.size && arrivals[admitted]<=t){
@@ -27,7 +27,8 @@ class SupplyControlsTest {
     if(cancelAt!=null && t>=cancelAt){player.suspendOutput();val proof=player.stop();assertTrue(proof.stopped && proof.released);stopped=now;break}
     if(admitted>=prefill)pumping=true
     if(pumping)player.tick()
-    if(completeAt?.let{now>=it}==true){player.completed(arrivals.size*2400L);player.stop();stopped=now;break}
+    if(!confirmed && completeAt?.let{now>=it}==true){player.completed(arrivals.size*2400L);confirmed=true;stopAt=now+releaseDelay}
+    if(confirmed && now>=stopAt){player.stop();stopped=now;break}
    }
    assertEquals(0,native.state);assertTrue(arrays.all{a->a.all{it==0.toShort()}})
    return Result(rows,first,native.playbackHeadPosition.toLong(),stopped,native.emptyMs,native.interiorEmptyMs)
@@ -44,6 +45,16 @@ class SupplyControlsTest {
   assertTrue(naturalChanges.all{it.headBefore==12000L && it.headAfter==12000L})
   assertTrue(gapChanges.any{it.headAfter<12000 && it.delta>0 && it.valid})
   println("SUPPLY_CONTROL same_counter=1 natural_interior=0 gap_interior=1")
+ }
+ @Test fun retainedNaturalTrackReproducesZeroOneOneWithoutAnInteriorGap(){
+  val tail=run(listOf(0,100,200,300,400),replyDelay=100,releaseDelay=60000)
+  val gap=run(listOf(0,100,472,572,672),replyDelay=0,releaseDelay=60000)
+  assertEquals(0,tail.rows.first{it.phase==ClientPhase.TRACK_PLAY}.startUnderruns)
+  assertEquals(1,tail.rows.single{it.phase==ClientPhase.TRACK_CONTENT_END}.contentUnderruns)
+  assertEquals(1,tail.rows.last().endUnderruns);assertEquals(0,tail.interiorEmptyMs)
+  assertEquals(1,gap.rows.single{it.phase==ClientPhase.TRACK_CONTENT_END}.contentUnderruns)
+  assertEquals(2,gap.rows.last().endUnderruns);assertTrue(gap.interiorEmptyMs>0)
+  println("SUPPLY_RETAINED_CONTROL held_ms=60000 tail_start_content_end=0,1,1 gap_start_content_end=0,1,2")
  }
  @Test fun prebufferTradeoffIsMeasuredNotAppliedToProduction(){
   val arrivals=listOf(0,100,472,572,672)

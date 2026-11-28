@@ -24,7 +24,7 @@ Android官方将 [getUnderrunCount](https://developer.android.com/reference/andr
 
 ## 可控对照与策略取舍
 
-测试运行真实production Playback/AndroidTrack，平台端口模拟24kHz、2400帧native FIFO和异步消耗。无真实音频、设备或云请求。自然排空+延迟100ms确认，与中途缺供+立即最终确认，均可得到content计数1；新增增量head区间才能区分。另覆盖partial/zero writes、读取窗口跨尾、计数回退/不可用、observer异常、sink撤销与4行上限。
+测试运行真实production Playback/AndroidTrack，平台端口模拟24kHz、2400帧native FIFO和异步消耗。无真实音频、设备或云请求。自然排空+延迟100ms确认，与中途缺供+立即最终确认，均可得到content计数1；新增增量head区间才能区分。增加保留native60秒的对照：无句内缺供可复现完整0→1→1；在该控制端口中，中途缺供再保留尾部会变为0→1→2。这支持自然尾部是充分解释，但不能把控制端口的计数时机当作OPPO驱动事实。另覆盖partial/zero writes、读取窗口跨尾、计数回退/不可用、observer异常、sink撤销与4行上限。
 
 对同一272ms供给缺口，比较原即时开始、离线候选等2包/4包后开始：首head分别10/110/590ms。四包方案在该已知合成时间线避免句内空供，但额外首音等待580ms；不能预测未知的下一次网络抖动，也不解决owner长期不调度。软件预排队和native容量不能混为一谈。取消仍必须立即撤销并按实际owner释放；模拟器的同tick释放不是手机插话P95证明。
 
