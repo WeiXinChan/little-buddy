@@ -126,10 +126,17 @@ class V2VoiceActivity : Activity() {
         val proof=old.stop()
         return proof.stopped && proof.released && !outputSlot.quarantined
     }
-    private fun recoveryFailed(){
+    private fun recoveryFailed(failureScope:PinDiagnostic.Scope=diagnosticScope()){
+        val dispatchTransport=transportRevision;val dispatchCapture=captureRevision.get();val dispatchTicket=recoveryTicket;val dispatchPage=managementRevision
         recoveryEvent(PinDiagnostic.RuntimeStage.RECOVERY_HOLD)
         recovery.block();handoff?.cancel();pendingWake=null
-        runOnUiThread{showTechnicalFailure(PinDiagnostic.Reason.OTHER_ERROR)}
+        CaptureFailureGate.deliver(dispatchTransport,dispatchCapture,{action->runOnUiThread{action()}},
+            {transportRevision},{captureRevision.get()},
+            {recoveryTicket===dispatchTicket && dispatchPage==managementRevision && foreground && focused && !managementRequested && !managementVisible},
+            {PinDiagnostic.runtime(PinDiagnostic.RuntimeEvent(PinDiagnostic.RuntimeStage.FAILURE_UI_APPLY,failureScope,
+                currentTransport=transportRevision,currentCapture=captureRevision.get()));showTechnicalFailure(PinDiagnostic.Reason.OTHER_ERROR)},
+            {PinDiagnostic.runtime(PinDiagnostic.RuntimeEvent(PinDiagnostic.RuntimeStage.FAILURE_UI_RETIRED,failureScope,
+                currentTransport=transportRevision,currentCapture=captureRevision.get()))})
     }
     /** New local generation only after the entire old recorder lease is complete. No socket here. */
     private fun resumeLocalRecovery(){
@@ -164,8 +171,8 @@ class V2VoiceActivity : Activity() {
             capture=Capture(assets,owner,port,
                 allowed={recoveryCurrent(grant) && recordTicket==captureRevision.get()},
                 recording={active->if(recoveryCurrent(grant))publishEyes(transportRevision){state,key->state.recording(key,recordTicket,active)}},
-                diagnosticScope=diagnosticScope(transport,recordTicket),modelDirectory=codeCacheDir,
-                failed={if(recovery.current(grant) && recoveryTicket==grant && recordTicket==captureRevision.get() && foreground && focused)recoveryFailed()}).also{it.start()}
+                diagnosticScope=diagnosticScope(transport,recordTicket),currentScope={diagnosticScope()},modelDirectory=codeCacheDir,
+                failed={if(recovery.current(grant) && recoveryTicket==grant && recordTicket==captureRevision.get() && foreground && focused)recoveryFailed(diagnosticScope(transport,recordTicket))}).also{it.start()}
             releaseState="local_wake"
             publishEyes(transport){state,key->state.status(key,"wake")}
             recoveryEvent(PinDiagnostic.RuntimeStage.RECOVERY_LOCAL)
@@ -491,7 +498,7 @@ class V2VoiceActivity : Activity() {
         capture=Capture(assets,owner,client,
             allowed={ foreground && focused && ticket==transportRevision && recorderTicket==captureRevision.get() && !managementRequested && !managementVisible },
             recording={active->publishEyes(ticket){state,key->state.recording(key,recorderTicket,active)}},
-            diagnosticScope=diagnosticScope(ticket,recorderTicket),modelDirectory=codeCacheDir) {
+            diagnosticScope=diagnosticScope(ticket,recorderTicket),currentScope={diagnosticScope()},modelDirectory=codeCacheDir) {
             runOnUiThread {
                 val currentTransport=transportRevision;val currentCapture=captureRevision.get()
                 val apply=CaptureFailureGate.current(ticket,recorderTicket,currentTransport,currentCapture,

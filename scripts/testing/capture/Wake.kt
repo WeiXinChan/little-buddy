@@ -7,4 +7,4 @@ class SherpaWake(a:AssetManager,private val allowed:()->Boolean={true}) {
  fun accept(s:ShortArray,n:Int):Long? {observe(s,n);reads++;val delay=delayForRead(reads);if(delay>0)Thread.sleep(delay);return if(reads>=detectAfter && allowed())0L else null}
  fun close(){blockClose?.await()}
 }
-class SpeechDetector(a:Int,initialFloor:Double) {val detectedSpeechInRead=true;fun accept(a:ShortArray,n:Int) {}}
+class SpeechDetector(a:Int,initialFloor:Double) {val detectedSpeechInRead get()=!android.media.AudioRecord.silent;fun accept(a:ShortArray,n:Int) {}}

@@ -14,6 +14,12 @@ internal class RuntimeRetryGate {
 
 /** Re-evaluated on the UI queue, never cached across owner->UI dispatch or IO. */
 internal object CaptureFailureGate {
+    /** Recheck on the destination queue; physical capture may legitimately predate logical transport. */
+    fun deliver(expectedTransport:Long,expectedCapture:Long,post:(()->Unit)->Unit,
+        currentTransport:()->Long,currentCapture:()->Long,permitted:()->Boolean,
+        apply:()->Unit,retired:()->Unit) {
+        post {if(current(expectedTransport,expectedCapture,currentTransport(),currentCapture(),permitted()))apply() else retired()}
+    }
     fun current(expectedTransport:Long,expectedCapture:Long,currentTransport:Long,currentCapture:Long,permitted:Boolean)=
         expectedTransport==currentTransport && expectedCapture==currentCapture && permitted
 }
