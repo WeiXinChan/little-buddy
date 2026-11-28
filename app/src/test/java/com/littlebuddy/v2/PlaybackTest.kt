@@ -81,8 +81,6 @@ class PlaybackTest {
     }
     @Test fun suspiciousSoundPausesAndOnlyConfirmedNoiseResumes() {
         val calls = mutableListOf<String>()
-        val endings=mutableListOf<TrackEndReason>()
-        override fun ending(reason:TrackEndReason){endings.add(reason)}
         val turns = Turns(object : TurnActions {
             override fun suspendOutput() { calls += "pause" }
             override fun stopLocallyAndRevoke() { calls += "stop" }
