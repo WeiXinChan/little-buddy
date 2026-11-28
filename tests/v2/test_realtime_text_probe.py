@@ -42,7 +42,7 @@ class Socket:
         if event['type']=='session.update':
             self.queue.append(dict(type='session.updated',session=event['session']))
         elif event['type']=='conversation.item.create':
-            self.queue.append(dict(type='conversation.item.created',item=event['item']))
+            self.queue.append(dict(type='conversation.item.created',item=dict(event['item'],id='server-user')))
         else:self.queue.extend(events(json.dumps(self.output)))
 
 
@@ -69,6 +69,23 @@ class Replay(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(user['item']['role'],'user')
             self.assertEqual(create,{'type':'response.create'})
         self.assertEqual(len({s.sent[0]['session']['instructions'] for s in sockets}),3)
+
+    async def test_invalid_user_receipt_prevents_generation(self):
+        for field,value in [('id',''),('role','assistant'),('type','function_call'),
+                            ('content',[dict(type='input_text',text='different')])]:
+            socket=Socket({})
+            send=socket.send
+            async def corrupt(raw):
+                await send(raw)
+                if json.loads(raw)['type']=='conversation.item.create':
+                    socket.queue[-1]['item'][field]=value
+            socket.send=corrupt
+            model=RealtimeText(SimpleNamespace(ws_url='wss://test.cn-beijing.maas.aliyuncs.com/api-ws/v1/inference',
+                                               headers={}),lambda action:None,lambda **fields:None)
+            with patch('scripts.v2_realtime_text_probe.connect',return_value=socket),self.assertRaises(ProtocolFault):
+                await model.complete('instruction',{},schema={})
+            self.assertTrue(socket.closed)
+            self.assertNotIn('response.create',[event['type'] for event in socket.sent])
 
     async def test_bad_terminals_and_events(self):
         for path,value in [((8,'response','status'),'incomplete'),((8,'response','status'),'cancelled'),

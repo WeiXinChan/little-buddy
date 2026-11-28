@@ -5,7 +5,6 @@ import json
 import os
 from pathlib import Path
 import time
-from uuid import uuid4
 
 from websockets.asyncio.client import connect
 
@@ -39,7 +38,7 @@ async def receive(socket, expected=None):
     return event
 
 
-async def response_text(socket):
+async def response_text(socket, user_id=None):
     response = (await receive(socket, 'response.created'))['response']
     rid = response['id']
     require(isinstance(rid,str) and rid and response['status']=='in_progress', 'response')
@@ -83,7 +82,7 @@ async def response_text(socket):
                 final=event['text']
                 require(isinstance(final,str) and 0<len(final.encode())<=LIMIT and
                         (not chunks or final==''.join(chunks)), 'text_mismatch')
-        require(isinstance(item_id,str) and item_id and (iid is None or iid==item_id),'item_scope')
+        require(isinstance(item_id,str) and item_id and item_id!=user_id and (iid is None or iid==item_id),'item_scope')
         iid=item_id
     raise ProtocolFault('event_limit')
 
@@ -111,17 +110,17 @@ class RealtimeText:
             require(config['modalities']==['text'] and config.get('instructions')==instruction and
                     config.get('turn_detection') is None and not config.get('tools') and not config.get('enable_search'),
                     'negotiation')
-            uid=uuid4().hex
-            await socket.send(json.dumps(dict(type='conversation.item.create',item=dict(id=uid,
+            await socket.send(json.dumps(dict(type='conversation.item.create',item=dict(
                 type='message',role='user',content=[dict(type='input_text',text=content)]))))
             item=(await receive(socket,'conversation.item.created'))['item']
-            require(item['id']==uid and item['type']=='message' and item['role']=='user' and
+            uid=item.get('id')
+            require(isinstance(uid,str) and uid.strip() and item['type']=='message' and item['role']=='user' and
                     item['content']==[dict(type='input_text',text=content)], 'user_receipt')
             self.admission('create')
             started=time.monotonic()
             await socket.send('{"type":"response.create"}')
             try:
-                text,tokens=await response_text(socket)
+                text,tokens=await response_text(socket,uid)
             except ProtocolFault as error:
                 self.observe(terminal_error=str(error))
                 raise
