@@ -60,6 +60,15 @@ async def exercise(out,provider,pcm,meter):
             probe.save(out/'stages.json',trace.report())
     return result
 
+def durations(trace,client):
+    stamps={r['stage']:r['ms'] for r in [*trace['records'],*client]}
+    pairs=[('input_finished','probe_received'),('probe_received','asr_ready'),
+           ('asr_ready','asr_finish_sent'),('asr_finish_sent','asr_final'),('asr_final','asr_released'),
+           ('endpoint_start','endpoint_end'),('probe_received','endpoint_sent'),('endpoint_sent','seal_received'),
+           ('seal_received','bound_sent'),('bound_sent','tts_first_pcm'),('tts_first_pcm','first_audio_sent'),
+           ('first_audio_sent','first_audio_received'),('input_finished','first_audio_received')]
+    return {a+'__'+b:round(stamps[b]-stamps[a],3) if a in stamps and b in stamps else None for a,b in pairs}
+
 async def main(live):
     source=subprocess.check_output(['git','rev-parse','HEAD'],cwd=probe.ROOT,text=True).strip()
     probe.source_guard(source)
@@ -94,6 +103,7 @@ async def main(live):
             try:
                 result=await exercise(out,provider,pcm,meter)
                 row.update(result)
+                row['durations_ms']=durations(json.loads((out/'stages.json').read_text()),result['client_stages'])
                 good=(result['terminal']=='reply_complete' and result['cleanup']['confirmed'] and meter.calls==CAP
                       and result['synthetic_acks']==result['audio_chunks']>0)
             except Exception:
@@ -102,9 +112,9 @@ async def main(live):
                 if live:
                     row.update(text_metrics=model.metrics(),release_failed=raw_speech.release_failed,
                                release_pending=sum(not t.done() for t in raw_speech.release_tasks))
-                row.update(calls=meter.calls,stage_calls=meter.stages,stop=meter.reason)
+                row.update(calls=meter.calls,stage_calls=meter.stages,stop=meter.reason,asr_billed_units=None,tts_billed_units=None)
                 probe.save(out/'ledger.json',row)
-            print(json.dumps(dict(real=live,calls=meter.calls,terminal=row.get('terminal'),cleanup=row.get('cleanup'))))
+            print(json.dumps(dict(real=live,calls=meter.calls,terminal=row.get('terminal'),cleanup=row.get('cleanup'),durations_ms=row.get('durations_ms'))))
             return 0 if good and not row.get('release_failed') and not row.get('release_pending') else 1
 
 if __name__=='__main__':
