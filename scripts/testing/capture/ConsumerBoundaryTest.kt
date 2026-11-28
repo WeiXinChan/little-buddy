@@ -7,7 +7,7 @@ import android.content.res.AssetManager
 import com.littlebuddy.SherpaWake
 import com.littlebuddy.v2.parent.PinDiagnostic
 class ConsumerBoundaryTest {
- private fun run(cumulative:Boolean,recovery:Boolean,retire:Boolean=false){
+ private fun run(cumulative:Boolean,recovery:Boolean,retire:Boolean=false,interrupt:Boolean=false){
   val positive=if(cumulative)24414 else 5
   val totalCalls=if(cumulative)26577L else 6L
   AudioRecord.reset(positive);AudioRecord.maxReturn=if(cumulative)160 else 320;AudioRecord.silent=true
@@ -25,7 +25,7 @@ class ConsumerBoundaryTest {
   }
   val port=if(recovery)RecoveryHandoff(android.os.SystemClock::elapsedRealtime,{owner.post(it)},{true},
     {handoff!!.ready(client)},{},{},{}) .also{handoff=it} else custom
-  AudioRecord.onReturn={_,calls->if(calls==totalCalls){revoked=true;handoff?.cancel()}}
+  AudioRecord.onReturn={_,calls->if(calls==totalCalls){revoked=true;handoff?.cancel();if(interrupt)Thread.currentThread().interrupt()}}
   val cap=Capture(AssetManager(),owner,port,{!retire || !revoked},diagnosticScope=PinDiagnostic.Scope(1,3,8),
     currentScope={PinDiagnostic.Scope(1,4,if(retire)9 else 8)}){failures++}
   cap.start()
@@ -45,7 +45,8 @@ class ConsumerBoundaryTest {
    }
    val e=events.single{it.stage==PinDiagnostic.RuntimeStage.CAPTURE_FAILURE}
    println("CONSUMER_BOUNDARY cumulative=$cumulative recovery=$recovery stage=${e.captureStage} step=${e.readStep} native=${e.nativeReturnedSamples} calls=${e.nativeReadCalls} port=${e.capturePort} state=${e.consumerState} reason=${e.consumerReason} sealed=${e.sealedSerial} input=${e.inputSerial}")
-   assertEquals(PinDiagnostic.Stage.CAPTURE_CONSUMER,e.captureStage);assertEquals(CaptureReadStep.CONSUMER_CHECK,e.readStep)
+   assertEquals(if(interrupt)PinDiagnostic.Stage.CAPTURE_READ else PinDiagnostic.Stage.CAPTURE_CONSUMER,e.captureStage);assertEquals(if(interrupt)CaptureReadStep.ZERO_READ_WAIT else CaptureReadStep.CONSUMER_CHECK,e.readStep)
+   if(interrupt)assertEquals(PinDiagnostic.Reason.THREAD_INTERRUPTED,e.errorKind)
    assertNull(e.clockReason);assertNull(cap.lastClockFailure);assertTrue(cap.terminalFailureObserved)
    assertEquals(0,e.lastReadCount);assertEquals(totalCalls,e.nativeReadCalls)
    assertEquals(positive*(if(cumulative)160L else 320L),e.nativeReturnedSamples)
@@ -54,6 +55,7 @@ class ConsumerBoundaryTest {
    if(recovery){assertEquals(PinDiagnostic.CapturePortKind.RECOVERY,e.capturePort);assertEquals(PinDiagnostic.ConsumerState.CANCELLED,e.consumerState);assertEquals(PinDiagnostic.ConsumerReason.CANCELLED,e.consumerReason)}
   }finally{cap.close();owner.drain();PinDiagnostic.installRuntime(null);assertTrue(ProcessRecorders.released())}
  }
+ @Test fun zeroReadSleepInterruptionIsNotAClockFailure()=run(false,false,interrupt=true)
  @Test fun zeroReadThenConsumerErrorCannotBorrowClockLabel()=run(false,false)
  @Test fun exactDeviceCumulativeCountsAcrossRecoveryPortRetirement()=run(true,true)
  @Test fun retiredConsumerCannotFaultNextCaptureScope()=run(false,true,true)

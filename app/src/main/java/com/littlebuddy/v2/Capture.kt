@@ -211,7 +211,7 @@ internal class Capture(private val assets: AssetManager, private val owner: Hand
                 diagnosticStage=PinDiagnostic.Stage.CAPTURE_CLOCK
                 step=CaptureReadStep.POST_READ
                 lastCapturedAt=if(replay)continuity.sampleTime(prefix.replayPosition) else continuity.read(count)
-                if (count == 0) { Thread.sleep(5); continue }
+                if (count == 0) { diagnosticStage=PinDiagnostic.Stage.CAPTURE_READ;step=CaptureReadStep.ZERO_READ_WAIT;Thread.sleep(5); continue }
                 clockCheck(native.recordingState == AudioRecord.RECORDSTATE_RECORDING,CaptureClockReason.RECORDER_NOT_RECORDING)
                 nativeProof = nativeProof.copy(recording=true, frames=nativeProof.frames+count)
                 step=CaptureReadStep.BUFFER_PUSH

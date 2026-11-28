@@ -12,7 +12,7 @@ Recovery failure在owner撤销后原来无条件排队UI故障。新实现缓存
 
 ## 新固定诊断
 
-在client.check前设置CAPTURE_CONSUMER/CONSUMER_CHECK。CAPTURE_FAILURE原保留行内增加端口DIRECT/RECOVERY/UNKNOWN、consumer状态/拒绝原因、异常类别/固定源码站点、ledger累计读取、prefix游标、最后返回计数、positive/zero调用计数，以及观察时当前逻辑transport/capture。实际物理scope仍不变。
+在client.check前设置CAPTURE_CONSUMER/CONSUMER_CHECK；零读睡眠单列CAPTURE_READ/ZERO_READ_WAIT，线程中断用固定THREAD_INTERRUPTED类别。CAPTURE_FAILURE原保留行内增加端口DIRECT/RECOVERY/UNKNOWN、consumer状态/拒绝原因、异常类别/固定源码站点、ledger累计读取、prefix游标、最后返回计数、positive/zero调用计数，以及观察时当前逻辑transport/capture。实际物理scope仍不变。
 
 独立runtimeError也能识别固定SITE_HANDOFF/LEDGER/PREFIX/BRIDGE/MODEL/CAPTURE；不记录类名、message、stack正文、音频、识别结果、token或端点。新增字段不新增循环日志、不扩大256行/15分钟预算。观察字段不授予恢复权限，UI仍作实时归属重查。
 
