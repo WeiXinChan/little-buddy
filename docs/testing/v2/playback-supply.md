@@ -16,7 +16,7 @@ Android官方将 [getUnderrunCount](https://developer.android.com/reference/andr
 
 沿用现有ClientPhase通道与进程15分钟/256行上限（48 phase、16 critical、32 operation等原分配不变）。每个真实native owner只保留上一标量快照，常规最多20Hz查询（内容确认/自然清理各额外一次），最多尝试发4条TRACK_SUPPLY增量事件；不记每帧日志、不建scope历史集合。TRACK_CONTENT_END在原有完成判据满足时立即发一次；TRACK_END/RELEASE携带最后摘要。全局预算可能丢弃事件，不能据无日志证明零欠载；observed_changes与increment_rows供检查截断，后者是尝试投递数。
 
-供给快照用BOOT括住head-before / underrunCount / head-after三次getter，并记录：前次BOOT/head/written/queue-end、本次两个head、written、已收到queue-end、尚未交native的未来帧数、nativeBase、暂停状态、最近write起止/返回帧数以及zero/partial-write计数。计数不可用/回退、head越界或计时异常标为无效，不伪装成0。初始seed没有可信head/written/queue-end坐标时用-1。head为该native的局部坐标，written/queue-end为原流坐标；用nativeBase换算。主动取消/故障/重连不加forced查询，复用缓存区间及原终态计数，避免延迟释放。
+供给快照用BOOT括住head-before / underrunCount / head-after三次getter，并记录：前次读取前BOOT/head1/written/queue-end、本次两个head、written、已收到queue-end、尚未交native的未来帧数、nativeBase、暂停状态、最近write起止/返回帧数以及zero/partial-write计数。计数不可用/回退、head越界或计时异常标为无效，不伪装成0。前次下界保存beforeBoot/head1，绝不保存afterBoot/head2作为下次事件的下界；首次seed的count已读完，故BOOT/head/written/queue-end下界均标-1。supply_lower_bound_known明确表示下界是否已知。增量事件覆盖的是[previous_sample_boot_ms, sample_after_boot_ms]与[previous_head, sample_head_after]，不能只用本次head-before作为事件下界。head为该native的局部坐标，written/queue-end为原流坐标；用nativeBase换算。主动取消/故障/重连不加forced查询，复用缓存区间及原终态计数，避免延迟释放。
 
 若某次有效增量的head-after严格小于后续同native owner确认的最终content_head（加nativeBase换算），可以定位它早于该内容尾；仍不能仅凭该值证明具体听感或区分供应商晚供、owner调度和驱动消耗。若读取窗口跨越尾部或只在最终head发现增量，保持尾部兼容/不确定。queued-end只是已收到的内容，不是服务端未来总长度。
 
@@ -29,3 +29,8 @@ Android官方将 [getUnderrunCount](https://developer.android.com/reference/andr
 对同一272ms供给缺口，比较原即时开始、离线候选等2包/4包后开始：首head分别10/110/590ms。四包方案在该已知合成时间线避免句内空供，但额外首音等待580ms；不能预测未知的下一次网络抖动，也不解决owner长期不调度。软件预排队和native容量不能混为一谈。取消仍必须立即撤销并按实际owner释放；模拟器的同tick释放不是手机插话P95证明。
 
 这些候选仅存在于测试，未写入生产策略。必须先取得真实增量时序、补给/调度和听感证据，才另评估自适应缓冲；不靠延后计时起点美化P12。
+
+
+## 发布完整性
+
+旧候选保持原样，新的APK/identity及验证日志先写0700隐藏staging目录、各文件0600。全部哈希与签名/库存/资源核验完成后，fsync文件和目录，再同文件系统rename整个目录到唯一final路径；Mac只使用final目录，不能读取staging或旧候选。APK与identity不分别覆盖发布。

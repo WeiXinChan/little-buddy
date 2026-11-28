@@ -158,7 +158,7 @@ internal class TrackSupplySampler(private val boot:()->Long,private val count:()
     private var lastPoll=-1L
     private var writeBefore=-1L;private var writeAfter=-1L;private var writeFrames=-1
     private var zeros=0L;private var partials=0L;private var changes=0L;private var rows=0;private var failures=0L
-    fun seed(value:Int,written:Long){previousCount=value;previousBoot=boot();previousWritten=-1}
+    fun seed(value:Int,written:Long){previousCount=value;previousBoot=-1;previousHead=-1;previousWritten=-1}
     fun write(frames:Int,requested:Int,before:Long,after:Long){
         writeBefore=before;writeAfter=after;writeFrames=frames
         if(frames==0)zeros++;if(frames in 1 until requested)partials++
@@ -168,7 +168,7 @@ internal class TrackSupplySampler(private val boot:()->Long,private val count:()
             val before=boot()
             if(!force && lastPoll>=0 && before-lastPoll<50)return
             val first=head();val current=count();val second=head();val after=boot()
-            val valid=after>=before && previousCount>=0 && current>=previousCount && first>=0 && second>=first &&
+            val valid=after>=before && (previousBoot<0 || before>=previousBoot) && (previousHead<0 || first>=previousHead) && previousCount>=0 && current>=previousCount && first>=0 && second>=first &&
                 base>=0 && written>=base && second<=written-base && queueEnd>=written
             val delta=if(valid)current-previousCount else 0
             if(!valid)failures++
@@ -178,7 +178,7 @@ internal class TrackSupplySampler(private val boot:()->Long,private val count:()
             val metric=SupplyMetric(point,previousBoot,before,after,previousHead,previousWritten,previousQueueEnd,
                 first,second,written,queueEnd,base,previousCount,current,delta,valid,suspended,
                 writeBefore,writeAfter,writeFrames,zeros,partials,changes,rows,failures)
-            last=metric;lastPoll=after;previousCount=current;previousBoot=after;previousHead=second
+            last=metric;lastPoll=after;previousCount=current;previousBoot=before;previousHead=first
             previousWritten=written;previousQueueEnd=queueEnd
             if(deliver)try{emit(metric)}catch(_:Throwable){}
         }catch(_:Throwable){failures++} // Diagnostic getters/observers never stop or release a business owner.
