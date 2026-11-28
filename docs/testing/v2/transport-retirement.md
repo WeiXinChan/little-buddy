@@ -27,4 +27,4 @@
 
 预算到期负例 `transport_expired` 使用真实原15秒 response deadline，不注入更晚起点、不重置时钟。应先经 INPUT_RESPONSE_DEADLINE 故障释放，不能取得 transport 退役资格或新连接；没有额外延迟提示定时器，提示只沿一次故障 episode 的既有准入路径。
 
-当前不生成新 APK、不改 code42 版本或 canonical 制品。R11 原轮次预算内续接、短句恢复和实机服务重启恢复仍 OPEN，交 root 独立评审，不能凭本地待唤醒测试关闭这些验收项。
+初次源码评审 bb4b062 未构建 APK；root 后续批准基于相同行为准备 code43 私有候选，用于受控中断复测。code42 canonical 制品原样保留，code43 只更新严格版本 pin/库存，不放松发行校验。R11 原轮次预算内续接、短句恢复和实机服务重启恢复仍 OPEN，交 root 独立评审，不能凭本地待唤醒测试关闭这些验收项。
