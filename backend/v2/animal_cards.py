@@ -27,6 +27,17 @@ NAMES = {'小兔子':'兔子', **{c.answer:c.answer for c in CARDS}}
 GUESS = re.compile(r'(?:我猜是|我猜|是)?('+'|'.join(map(re.escape,NAMES))+')')
 
 
+def complete_expected_answer(text, session, owner):
+    """Reuse the owned card's normal verdict; admit one unambiguous utterance."""
+    word=text.strip()
+    if word.endswith(('。','！','!','.')):
+        word=word[:-1]
+    if not GUESS.fullmatch(word):
+        return False
+    card=propose(word,session,owner)
+    return card is not None and card[1]['sentences']==[CARDS[card[0]].correct]
+
+
 def complete_opening(text, session):
     """Only an explicit group invitation with a closing particle, in ordinary chat."""
     word=text.strip()
@@ -57,14 +68,3 @@ def propose(text, session, owner):
     return index,dict(mode='guess',action=action,guess_role='setter',roles=['瓦力出题','孩子猜'],
                       rules='根据动物线索猜答案。',secrets={'answer':CARDS[index].answer},
                       sentences=[sentence],anchors={},tools=[])
-
-
-def complete_expected_answer(text, session, owner):
-    """Reuse the owned card's normal verdict; admit one unambiguous utterance."""
-    word=text.strip()
-    if word.endswith(('。','！','!','.')):
-        word=word[:-1]
-    if not GUESS.fullmatch(word):
-        return False
-    card=propose(word,session,owner)
-    return card is not None and card[1]['sentences']==[CARDS[card[0]].correct]
