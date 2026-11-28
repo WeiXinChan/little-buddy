@@ -1096,8 +1096,18 @@ class VoicePeer:
                 operation.ensure()
                 if operation.private_mode!=operation.session.private_mode:raise StaleOperation()
                 # Only this operation's authorised session may supply context.
-                context = operation.session.context()
-                result = await self.read_request(operation, 'endpoint', text, context)
+                session = operation.session
+                if (self.animal_cards_enabled and self.stream_wake == (session, session.connection) and
+                    self.stream_prewake_capture is not self.expression_token and
+                    not self.waiting_wake and not session.pending and self.prepared is None and
+                    (self.generation is None or self.generation.done()) and
+                    animal_cards.complete_opening(text, session)):
+                    # This is a revision-scoped probe verdict. Only the client's later
+                    # seal may consume it; renewed speech invalidates it via advance.
+                    result = dict(completion='complete', meaning='new_turn')
+                    stage_timing.mark('card_endpoint', self, operation)
+                else:
+                    result = await self.read_request(operation, 'endpoint', text, session.context())
                 if (not isinstance(result, dict) or set(result) != {'completion', 'meaning'}
                         or result['completion'] not in {'complete', 'incomplete', 'thinking'}
                         or result['meaning'] not in {'new_turn', 'stop', 'noise', 'backchannel', 'thinking', 'unknown','management','volume_up','volume_down'}):

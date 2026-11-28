@@ -6,7 +6,7 @@ import asyncio
 import inspect
 import time
 
-STAGES=frozenset('asr_finish_sent tts_connected tts_task_ready probe_received seal_received stop_received bind_received ack_received ack_progress effective_ack endpoint_sent decision_sent open_sent bound_sent first_audio_sent reply_end session_end failure cancel asr_open asr_ready asr_final asr_released endpoint_start endpoint_end plan_start plan_end facts_start facts_end fact_commit whole_start whole_end segment_start segment_end compact_start compact_end compact_skipped tts_open tts_ready tts_first_pcm tts_second_pcm tts_eof tts_released'.split())
+STAGES=frozenset('asr_finish_sent tts_connected tts_task_ready probe_received seal_received stop_received bind_received ack_received ack_progress effective_ack endpoint_sent decision_sent open_sent bound_sent first_audio_sent reply_end session_end failure cancel asr_open asr_ready asr_final asr_released card_endpoint endpoint_start endpoint_end plan_start plan_end facts_start facts_end fact_commit whole_start whole_end segment_start segment_end compact_start compact_end compact_skipped tts_open tts_ready tts_first_pcm tts_second_pcm tts_eof tts_released'.split())
 _current=ContextVar('v2_expression_timing',default=None)
 
 class Trace:

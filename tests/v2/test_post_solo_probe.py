@@ -145,6 +145,53 @@ class FullProtocol(unittest.IsolatedAsyncioTestCase):
 
 class ResolutionProtocol(FullProtocol):
     peer_type=VoicePeer
+    async def test_complete_card_invitation_only_answers_current_probe(self):
+        self.peer.animal_cards_enabled=True
+        self.speech.text='我们来猜动物吧。'
+        await self.probe(1,110)
+        result=await self.until('endpoint')
+        self.assertEqual((result['completion'],self.model.endpoint_calls),('complete',0))
+        self.assertEqual(self.peer.session.turn,1)
+        await self.send('seal',revision=1)
+        await self.finish_reply()
+        self.assertEqual(self.peer.session.secrets,{'answer':'兔子'})
+        self.assertIsNotNone(self.peer.card_owner)
+
+    async def test_resumed_speech_invalidates_local_invitation_before_seal(self):
+        self.peer.animal_cards_enabled=True
+        self.speech.text='咱们来猜动物吧！'
+        await self.probe(1,110);await self.until('endpoint')
+        self.speech.text='咱们来猜动物吧，不过我还没说完'
+        self.model.semantic_unknown=True;self.model.completion='incomplete'
+        await self.probe(2,111);result=await self.until('endpoint')
+        self.assertEqual((result['completion'],self.model.endpoint_calls),('incomplete',1))
+        await self.send('seal',revision=1);await self.send('seal',revision=2)
+        await self.send('scope');await self.until('scope')
+        self.assertEqual(self.peer.session.turn,1)
+        self.assertIsNone(self.peer.card_owner)
+
+    async def test_ambiguous_private_and_active_output_go_to_semantic_endpoint(self):
+        self.peer.animal_cards_enabled=True
+        utterances=['我们来猜动物','不要玩猜动物吧','他说“我们来猜动物吧”','我们来猜动物吧，然后讲故事',
+                    '我们来猜动物吧','我们来猜动物吧','我们来猜动物吧']
+        utterances.extend(['我们来猜动物吧……','我们来猜动物吧...'])
+        for rev,text in enumerate(utterances,1):
+            self.speech.text=text
+            self.peer.session.private_mode=rev==5
+            if rev==6:self.peer.session.game['mode']='guess'
+            pending=None
+            if rev==7:
+                self.peer.session.game.clear()
+                pending=asyncio.create_task(asyncio.Event().wait())
+                self.peer.generation=pending
+            try:
+                await self.probe(rev,110+rev);await self.until('endpoint')
+                self.assertEqual(self.model.endpoint_calls,rev)
+            finally:
+                if pending:
+                    pending.cancel();await asyncio.gather(pending,return_exceptions=True)
+                    self.peer.generation=None
+
     async def test_empty_asr_can_reproduce_unknown_then_15s_without_endpoint(self):
         self.speech.mode='empty';before=len(self.peer.session.public)
         await self.probe(1,110);e=await self.until('decision')
