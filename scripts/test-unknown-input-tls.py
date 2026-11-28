@@ -75,13 +75,13 @@ async def run():
        elif mode=='provider':await send('failure',code='voice')
        else:
         meaning='noise' if mode=='noise' else 'stop' if mode=='stop' else 'unknown'
-        fields={}
+        fields={'clarification':'simple'} if mode=='unknown' and not baseline else {}
         if mode=='stale_epoch':fields['epoch']=epoch+1
         if mode=='stale_revision':fields['revision']=revision-1
         resolved=True;await send('decision',meaning=meaning,intent='',**fields)
        await send('thinking_wait')
       elif kind=='seal':
-       if revision==1 and mode=='unknown_complete':resolved=True;await send('decision',meaning='unknown',intent='');await send('thinking_wait')
+       if revision==1 and mode=='unknown_complete':resolved=True;await send('decision',meaning='unknown',intent='',clarification='meaning');await send('thinking_wait')
        else:prepared=True;await send('decision',meaning='new_turn',intent='fixed-next')
       elif kind=='stop':
        epoch=event['epoch']

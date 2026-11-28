@@ -85,11 +85,15 @@ def bind_resources(inventory,manifest,pngs):
 def clarification_files(root):
  root=Path(root)
  directory=root/'app/src/v2Debug/assets'
- pcm=(directory/'v2-local-clarify.pcm').read_bytes()
- receipt=(directory/'v2-local-clarify.sha256').read_bytes()
- require(480<=len(pcm)<=288000 and len(pcm)%2==0,'clarification_pcm_bounds')
- require(receipt==hashlib.sha256(pcm).hexdigest().encode()+b'\n','clarification_hash')
- return {'assets/v2-local-clarify.pcm':pcm,'assets/v2-local-clarify.sha256':receipt}
+ files={}
+ for base in ('v2-local-clarify','v2-local-clarify-meaning','v2-local-clarify-simple'):
+  pcm=(directory/(base+'.pcm')).read_bytes()
+  receipt=(directory/(base+'.sha256')).read_bytes()
+  require(480<=len(pcm)<=288000 and len(pcm)%2==0,'clarification_pcm_bounds')
+  require(receipt==hashlib.sha256(pcm).hexdigest().encode()+b'\n','clarification_hash')
+  files['assets/'+base+'.pcm']=pcm
+  files['assets/'+base+'.sha256']=receipt
+ return files
 
 
 def service_failure_files(root):
