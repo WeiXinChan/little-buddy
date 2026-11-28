@@ -15,6 +15,7 @@ from dataclasses import asdict, replace
 from copy import deepcopy
 from uuid import uuid4
 
+from backend.dashscope import SpeechTaskError
 from backend.v2.session import Identity, Session
 from backend.v2.budget import ResponseBudget
 from backend.v2 import animal_cards
@@ -36,6 +37,11 @@ class VoiceFault(Exception):
             raise ValueError('failure classification')
         self.code = code
         super().__init__(code)
+
+
+def supplier_quota(error):
+    return ((isinstance(error,VoiceFault) and error.code=='quota') or
+            (isinstance(error,SpeechTaskError) and error.code in {'insufficient_quota','AllocationQuota.FreeTierOnly'}))
 
 
 class WireError(ValueError):
@@ -1048,10 +1054,9 @@ class VoicePeer:
                              revision=operation.revision,clarification=prompt)
         else:
             self.last_empty_scope = None
-            from backend.dashscope import SpeechTaskError
             if isinstance(failure,(VoiceFault,SafetyFault)):code=failure.code
             elif isinstance(failure,TimeoutError):code='timeout'
-            elif isinstance(failure,SpeechTaskError) and failure.code in {'insufficient_quota','AllocationQuota.FreeTierOnly'}:code='quota'
+            elif supplier_quota(failure):code='quota'
             elif isinstance(failure,OSError):code='network'
             else:code='voice'
             if isinstance(failure,SafetyFault):fields['local_help']=local_help(failure.reason)
@@ -1064,6 +1069,7 @@ class VoicePeer:
     async def _analyze(self, pcm, operation, *, lease=None):
         owner = asyncio.current_task()
         self.recognition_scopes[owner] = operation
+        stage = 'asr'
         try:
             operation.ensure()
             if operation.private_mode!=operation.session.private_mode:raise StaleOperation()
@@ -1107,6 +1113,7 @@ class VoicePeer:
                     result = dict(completion='complete', meaning='new_turn')
                     stage_timing.mark('card_endpoint', self, operation)
                 else:
+                    stage = 'endpoint'
                     result = await self.read_request(operation, 'endpoint', text, session.context())
                 if (not isinstance(result, dict) or set(result) != {'completion', 'meaning'}
                         or result['completion'] not in {'complete', 'incomplete', 'thinking'}
@@ -1127,6 +1134,7 @@ class VoicePeer:
             raise
         except Exception as failure:
             if operation.valid() and operation.private_mode==operation.session.private_mode:
+                if supplier_quota(failure):failure_observer.record(self,operation,stage,failure)
                 try:await self.finish_input_analysis(operation,failure=failure)
                 except StaleOperation:return
         finally:
@@ -1675,7 +1683,7 @@ class VoicePeer:
                 # existing bounded SERVER_VOICE recovery. Quarantine grants none.
                 scope={} if self.quarantined else dict(session=operation.session_id,
                     turn=operation.turn,revision=response_revision)
-                await self.send('failure', code=failure.code if isinstance(failure, VoiceFault) else 'timeout' if isinstance(failure, TimeoutError) else 'voice',**scope)
+                await self.send('failure', code='quota' if supplier_quota(failure) else failure.code if isinstance(failure, VoiceFault) else 'timeout' if isinstance(failure, TimeoutError) else 'voice',**scope)
             if self.quarantined:
                 await self.close_quarantined()
         finally:

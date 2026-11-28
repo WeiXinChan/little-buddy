@@ -8,7 +8,7 @@ import weakref
 import math
 from backend.v2.diagnostics import CONTRACT_FAILURES,CONTRACT_DETAILS
 
-STAGES=frozenset({'bind','input_policy','plan','facts','fact_commit','safety','synthesis'})
+STAGES=frozenset({'asr','endpoint','bind','input_policy','plan','facts','fact_commit','safety','synthesis'})
 
 def metadata(stage,error):
     # Explicit class mapping: never serialize an arbitrary class name/message.
