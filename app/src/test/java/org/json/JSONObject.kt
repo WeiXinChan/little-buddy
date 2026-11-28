@@ -13,6 +13,16 @@ class JSONObject private constructor(private val value: JsonObject) {
     fun put(key: String,item: Long): JSONObject = put(key,item as Any)
     fun put(key: String,item: Double): JSONObject = put(key,item as Any)
     fun put(key: String,item: Boolean): JSONObject = put(key,item as Any)
+    fun get(key:String):Any {
+        val item=checkNotNull(value.get(key))
+        if(item.isJsonObject)return JSONObject(item.asJsonObject)
+        check(item.isJsonPrimitive)
+        val p=item.asJsonPrimitive
+        return when{p.isBoolean->p.asBoolean;p.isString->p.asString;else->{
+            val text=p.asString
+            if(text.matches(Regex("-?[0-9]+")))text.toLong() else p.asDouble
+        }}
+    }
     fun getString(key: String)=value.get(key).asString
     fun getLong(key: String)=value.get(key).asLong
     fun getInt(key: String)=value.get(key).asInt
