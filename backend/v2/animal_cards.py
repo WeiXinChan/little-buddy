@@ -2,6 +2,8 @@
 import re
 from typing import NamedTuple
 
+from backend.v2.image_descriptions import catalogue_view
+
 
 class Card(NamedTuple):
     answer: str
@@ -37,23 +39,37 @@ def complete_opening(text, session):
             OPEN.fullmatch(word) is not None)
 
 
-def propose(text, session, owner):
+def propose(text, session, owner, catalogue=()):
     if not isinstance(text,str) or session.private_mode or session.management_paused:return None
     # Match the entire utterance. Question punctuation is accepted for game
     # invitations but a tentative answer is left to the semantic path.
     raw=text.strip();word=raw.rstrip('。.!！?？')
+    tools=[]
+    public=False
     mode=session.game.get('mode')
     if OPEN.fullmatch(word) and mode in (None,'chat') and not session.secrets:
         index=0;action='change';sentence=CARDS[index].clue
     else:
         if not owner or owner[:2]!=(session.session,session.topic):return None
         index=owner[2];card=CARDS[index]
-        if mode!='guess' or session.game.get('guess_role')!='setter' or session.secrets!={'answer':card.answer}:return None
+        public=len(owner)==4 and owner[3]
+        if (mode!='guess' or session.game.get('guess_role')!='setter' or
+                session.secrets!=({} if public else {'answer':card.answer})):return None
         if NEXT.fullmatch(word) or OPEN.fullmatch(word):
-            index=(index+1)%len(CARDS);action='change';sentence=CARDS[index].clue
+            public=False;index=(index+1)%len(CARDS);action='change';sentence=CARDS[index].clue
         elif (guess:=GUESS.fullmatch(word)) and not raw.endswith(('？','?')):
             action='continue';sentence=card.correct if NAMES[guess[1]]==card.answer else card.another_clue
+            public=public or sentence==card.correct
+        elif (view:=catalogue_view(text,catalogue)) and view[1]:
+            action='continue'
+            sentence='我们猜完这题再看图吧。'
+            if public:
+                sentence='我们一起看看这张图吧。'
+                tools=[dict(kind='show_image',asset_id=view[0])]
+        elif catalogue and word in {'把图片收起来','收起图片','把图收起来'}:
+            action='continue';sentence='好的，把图收起来。'
+            tools=[dict(kind='hide_image')]
         else:return None
     return index,dict(mode='guess',action=action,guess_role='setter',roles=['瓦力出题','孩子猜'],
-                      rules='根据动物线索猜答案。',secrets={'answer':CARDS[index].answer},
-                      sentences=[sentence],anchors={},tools=[])
+                      rules='根据动物线索猜答案。',secrets={} if public else {'answer':CARDS[index].answer},
+                      sentences=[sentence],anchors={},tools=tools)

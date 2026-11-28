@@ -1393,7 +1393,7 @@ class VoicePeer:
                 # Existing private sessions (including shared re-planning) keep
                 # serial extraction; publication remains at the original gate.
                 if self.animal_cards_enabled:
-                    card=animal_cards.propose(text,self.session,self.card_owner)
+                    card=animal_cards.propose(text,self.session,self.card_owner,context.get('image_catalog',()))
                     if card is not None:operation.revision=response_revision
                 card_topic=self.session.topic
                 if card is None and not self.session.private_mode:
@@ -1546,7 +1546,7 @@ class VoicePeer:
                                 prepared=dict(session=self.session.session,turn=self.session.turn,
                                     revision=response_revision,topic=self.session.topic+1,token=uuid4().hex,
                                     epoch=self.epoch,output=self.session.output,ready=None,played=None,
-                                    answer_asset=candidate.asset_id if answer_public else None,
+                                    answer_asset=request['asset_id'] if card is not None else candidate.asset_id if answer_public else None,
                                     connection=self.session.connection,player=self.session.player,stream=self.session.stream,
                                     dynamic=self.dynamic_enabled and request['kind']=='generate_image',
                                     request=request,operation=operation,display_seconds=12 if plan['mode']=='story' else 6)
@@ -1612,7 +1612,7 @@ class VoicePeer:
                 await self.owned(operation, self.changed.wait)
             operation.ensure()
             if card is not None and self.session.topic==card_topic+1 and self.session.response_confirmed:
-                self.card_owner=(self.session.session,self.session.topic,card[0])
+                self.card_owner=(self.session.session,self.session.topic,card[0],not self.session.secrets)
             if ending:
                 ended=dict(session=self.session.session,turn=self.session.turn,revision=self.revision)
                 self.session.clear()
