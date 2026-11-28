@@ -438,6 +438,9 @@ class VoicePeer:
             fields.setdefault('turn', self.session.turn)
             fields.setdefault('revision', self.revision)
         diagnostic=Operation(self,self.epoch,self.revision) if stage_timing.enabled() else None
+        if kind in ('endpoint','decision','open'):
+            wait=getattr(self.socket,'wait_attached',None)
+            if wait is not None:await wait()
         async with asyncio.timeout(2):
             await self.socket.send(json.dumps(dict(v=2, type=kind, epoch=self.epoch, **fields)))
         stage={'endpoint':'endpoint_sent','decision':'decision_sent','open':'open_sent','bound':'bound_sent','audio':'first_audio_sent','reply_end':'reply_end','session_end':'session_end','failure':'failure'}.get(kind)
@@ -734,6 +737,10 @@ class VoicePeer:
         if seq != self.sequence + 1:
             raise WireError('sequence')
         self.sequence = seq
+        if (kind in {'end','suspend','advance','management_pause','management_resume'}
+                or kind=='input' and event.get('speech',True)):
+            cancel=getattr(self.socket,'cancel',None)
+            if cancel is not None:cancel()
         if blocked:return
         stage={'probe':'probe_received','seal':'seal_received','stop':'stop_received','bind':'bind_received','ack':'ack_received'}.get(kind)
         if stage:stage_timing.mark(stage,self)
@@ -905,6 +912,8 @@ class VoicePeer:
             if self.recognition_handoff is not None or self.recognition is not None and not self.recognition.done():
                 self.next_probe = (bytes(self.capture), Operation(self, self.epoch, self.revision), self.recognition)
                 return
+            offer=getattr(self.socket,'probe',None)
+            if offer is not None:await offer()
             lease=self.raw_asr
             if lease is not None and lease.operation is None:
                 operation=Operation(self,self.epoch,self.revision)
@@ -1655,6 +1664,10 @@ class VoicePeer:
         await self.compact_memory(epoch, operation)
         if epoch != self.epoch or not self.session._output_live():
             raise WireError('revoked')
+        before_audio=getattr(self.socket,'before_audio',None)
+        if before_audio is not None:
+            await before_audio()
+            operation.ensure()
         name, start = uuid4().hex, self.session.sent_end
         end = start + len(pcm)//2
         if not self.session.send(replace(self.tts_identity, sequence=self.send_sequence),
@@ -1755,6 +1768,8 @@ class VoicePeer:
     async def monitor(self):
         while not self.closed:
             await asyncio.sleep(.1)
+            check=getattr(self.socket,'check_deadline',None)
+            if check is not None:check()
             self.check_raw_asr()
             if self.quarantined:
                 await self.send('failure', code='voice')
