@@ -14,7 +14,7 @@ from backend.v2.safety import SafetyFault
 from backend.v2.review import ReviewDecision,QualityFault
 from backend.v2.images import DefaultImages
 from backend.v2.dynamic_images import ImageFailure
-from backend.v2.image_descriptions import MinimalDescription, compile_description, ImageAllowance, ExplicitImageRequest, explicit_request, VOCAB
+from backend.v2.image_descriptions import MinimalDescription, compile_description, ImageAllowance, ExplicitImageRequest, explicit_request, catalogue_view, VOCAB
 from backend.v2.models import TEXT_MODELS, SCHEMA_MODELS, OMNI_TEXT_MODEL, UnsupportedTextModel
 from backend.v2.diagnostics import mark_contract,mark_contract_detail
 from backend.v2.story_rules import obeys_turn_limit,constraint_proposal,turn_limit,sentence_count
@@ -495,7 +495,7 @@ memory.capacity_limited时坦诚记忆范围有限，围绕当前输入继续，
 可选tools最多1项，kind取schema枚举中的单个字符串；无工具时[]。有效示例：{"kind":"hide_image"}；展示目录图示例：{"kind":"show_image","asset_id":"cat"}（必须存在于当前目录）。
 只从context.image_catalog选择匹配的默认图；没有该目录就tools为空。
 只有context.image_controls可用时，孩子明确说再看一下用reshow_image、再看一会儿用extend_image（均不带asset_id）；收起来用hide_image。控制须continue并保持模式/规则/角色/秘密不变，不推进剧情。
-只有孩子本轮明确要求画/看图或修改画面才generate_image，不每轮自动生图；优先已审图库。
+只看标准目录对象时用show_image；孩子明确要求画图、定制场景或修改画面才用generate_image，不每轮自动生图。
 生成特殊设定时description仅含subject（等于asset_id）及可选color/outfit/setting/action/prop，取值严格按schema枚举。
 例description:{"subject":"cat","color":"blue","outfit":"spacesuit"}表示蓝色小猫穿宇航服；修改设定必须提取本轮新特征。
 所有特征仅来自本轮公开图像请求或context.heard已播公开内容，必须在最后一句明确说全，完整已播ACK后才会发图。
@@ -548,16 +548,27 @@ description只用于generate_image，缺字段兼容目录名称生成；缺服�
             if (not isinstance(tools,list) or len(tools)>1 or any(
                 not isinstance(t,dict) or set(t)-{'kind','asset_id','description'} or
                 t.get('kind') not in {'show_image','hide_image','generate_image','extend_image','reshow_image'} or
+                ('description' in t and t['kind']!='generate_image') or
                 ('asset_id' in t and (t.get('kind') in {'extend_image','reshow_image'} or not isinstance(t['asset_id'],str) or len(t['asset_id'])>64))
                 for t in tools)):
                 raise ModelError('tool schema')
         except TypeError as error:raise mark_contract(error,'plan_tool_schema')
         # Convert untrusted model fields to an owned, bounded visual receipt. No
         # extra semantic call or unbounded chat-to-prompt copy occurs here.
+        view=catalogue_view(text,context.get('image_catalog'))
+        if view is not None:
+            asset,requested=view
+            # Resolve only a literal view intent. Protected transitions must
+            # never turn that intent into a generated image either.
+            if not requested:
+                tools=[tool for tool in tools if tool['kind'] not in {'show_image','generate_image','reshow_image'}]
+            elif plan['action'] in {'continue','change'} and not context.get('private'):
+                tools=[dict(kind='show_image',asset_id=asset)]
+            else:
+                tools=[tool for tool in tools if tool['kind']!='generate_image']
         validated=[]
         for tool in tools:
             if 'description' in tool:
-                if tool['kind']!='generate_image':raise ModelError('tool schema')
                 try:
                     tool['description']=compile_description(tool['description'],request=tool,text=text,
                         context=context,plan=plan,catalogue=self.image_catalogue())

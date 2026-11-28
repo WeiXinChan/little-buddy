@@ -10,7 +10,7 @@ from unittest.mock import patch
 import httpx
 from backend.v2.companion import UnifiedProviders, CompanionPolicy, ModelError
 from backend.v2.dynamic_images import QwenImages, ImageFailure
-from backend.v2.image_descriptions import ImageAllowance, MinimalDescription, compile_description
+from backend.v2.image_descriptions import ImageAllowance, MinimalDescription, catalogue_view, compile_description
 from backend.v2.image_review import ModelImageReview
 from backend.v2.protocol import CONTRACT
 from backend.v2.voice import VoicePeer
@@ -99,6 +99,33 @@ class Descriptions(unittest.IsolatedAsyncioTestCase):
                     await asyncio.sleep(.001)
             await asyncio.wait_for(help_done(),2)
         return peer,socket
+
+    async def test_literal_catalogue_intent_boundaries(self):
+        provider,_,proposal,ctx=await self.make(description=None)
+        catalogue=ctx['image_catalog']
+        for text,asset in [('请给我看看一张熊猫的图片。','panda'),('我想看一下小兔子的图！','rabbit'),
+                           ('让我看看火箭的图片吧','rocket')]:
+            proposal['tools']=[]
+            result=await provider.plan(text,ctx)
+            self.assertEqual(result['tools'],[dict(kind='show_image',asset_id=asset)])
+        for kind in ('generate_image','show_image'):
+            proposal['tools']=[dict(kind=kind,asset_id='cat')]
+            result=await provider.plan('我不想看看兔子的图片。',ctx)
+            self.assertEqual(result['tools'],[])
+        for text in ('我想画兔子的图片','看看穿雨衣的兔子的图片','把兔子的图改成蓝色',
+                     '看看猫和兔子的图片','看看它的图片',
+                     '她说“我想看看兔子的图片”','我想看看书','我想看看兔子的图片再讲故事'):
+            self.assertIsNone(catalogue_view(text,catalogue),text)
+
+    async def test_plain_catalogue_request_cannot_dispatch_wrong_generation(self):
+        for full in (True,False):
+            provider,calls,_,_=await self.make(description=None,caption='我们一起看看兔子。')
+            _,wire=await self.run_wire(provider,'我想看看兔子的图片',full=full)
+            self.assertEqual(len(calls),0)
+            displayed=[e['asset_id'] for e in wire.events if e['type']=='image_display']
+            self.assertEqual(displayed,['rabbit'] if full else [])
+            reviews=[d for i,d in provider.model.requests if '审核下一个' in i]
+            self.assertEqual(reviews[0]['pending_visual']['asset_id'],'rabbit')
 
     async def cleanup(self,peer):
         # One total observation budget, including tasks created by cancellation.
