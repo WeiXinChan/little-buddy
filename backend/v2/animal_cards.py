@@ -39,7 +39,7 @@ def propose(text, session, owner):
         if not owner or owner[:2]!=(session.session,session.topic):return None
         index=owner[2];card=CARDS[index]
         if mode!='guess' or session.game.get('guess_role')!='setter' or session.secrets!={'answer':card.answer}:return None
-        if NEXT.fullmatch(word):
+        if NEXT.fullmatch(word) or OPEN.fullmatch(word):
             index=(index+1)%len(CARDS);action='change';sentence=CARDS[index].clue
         elif (guess:=GUESS.fullmatch(word)) and not raw.endswith(('？','?')):
             action='continue';sentence=card.correct if NAMES[guess[1]]==card.answer else card.another_clue

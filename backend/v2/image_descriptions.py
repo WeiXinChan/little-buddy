@@ -25,6 +25,27 @@ def explicit_request(text):
             re.search(r'(?:不要|别|不用|不想|停止|取消).{0,4}(?:画|生成|看图|配图|生图)',text) is None)
 
 
+# Whole-utterance display request: require an image noun so "我想看看书" is
+# not interpreted as a request for the catalogue picture of a book.
+CATALOGUE_VIEW = re.compile(
+    r'(?:请)?(?:我想|我要|我想要|给我|让我|我)?(?P<denied>不想|不要|不用|别)?(?:看看|看一下|看一看|看)'
+    r'(?:一张)?(?:现有的|已有的)?(?P<subject>[一-鿿]+?)(?:的)?(?:图片|图像|图)'
+    r'(?:吧|好吗|可以吗)?[。！？?.!]*'
+)
+CATALOGUE_ALIASES = {'兔子':'兔','小兔':'兔','小兔子':'兔','小猫':'猫','小狗':'狗'}
+
+
+def catalogue_view(text,catalogue):
+    """Return (asset ID, requested) only for an unambiguous literal catalogue intent."""
+    if not isinstance(text,str) or not catalogue:return None
+    match=CATALOGUE_VIEW.fullmatch(text.strip())
+    if not match:return None
+    subject=match['subject']
+    name=CATALOGUE_ALIASES.get(subject,subject)
+    matches=[entry['id'] for entry in catalogue if entry['name']==name]
+    return (matches[0],match['denied'] is None) if len(matches)==1 else None
+
+
 class ExplicitImageRequest(dict):
     """Local PLAN provenance for a current explicit image request; not wire data."""
 

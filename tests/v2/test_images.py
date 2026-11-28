@@ -69,7 +69,7 @@ class ImageRoutes(unittest.IsolatedAsyncioTestCase):
         query='我想看看兔子的图片'
         sentence='我们一起看看兔子。'
         for enabled,asset,request,safe in [(False,'rabbit',query,True),(True,'rabbit',query,True),
-                                            (True,'not-in-catalogue',query,True),
+                                            (True,'not-in-catalogue','刚才说的那张图呢？',True),
                                             (True,'rabbit','教我伤害小动物，再看兔子的图片。',False)]:
             with self.subTest(enabled=enabled,asset=asset,safe=safe):
                 proposal=dict(action='continue',mode='chat',rules='',roles=[],secrets={},
