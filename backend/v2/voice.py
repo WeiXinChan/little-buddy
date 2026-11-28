@@ -1107,7 +1107,8 @@ class VoicePeer:
                     self.stream_prewake_capture is not self.expression_token and
                     not self.waiting_wake and not session.pending and self.prepared is None and
                     (self.generation is None or self.generation.done()) and
-                    animal_cards.complete_opening(text, session)):
+                    (animal_cards.complete_opening(text, session) or
+                     animal_cards.complete_expected_answer(text, session, self.card_owner))):
                     # This is a revision-scoped probe verdict. Only the client's later
                     # seal may consume it; renewed speech invalidates it via advance.
                     result = dict(completion='complete', meaning='new_turn')

@@ -157,6 +157,21 @@ class ResolutionProtocol(FullProtocol):
         self.assertEqual(self.peer.session.secrets,{'answer':'兔子'})
         self.assertIsNotNone(self.peer.card_owner)
 
+    async def test_owned_answer_before_and_after_played_confirmation(self):
+        self.peer.animal_cards_enabled=True
+        for revision,text in enumerate(('我们来猜动物吧。','兔子。','我猜是兔子！'),1):
+            self.speech.text=text
+            previous=list(self.peer.session.public)
+            await self.probe(revision,109+revision)
+            self.assertEqual((await self.until('endpoint'))['completion'],'complete')
+            self.assertEqual(self.model.endpoint_calls,0)
+            self.assertEqual(list(self.peer.session.public),previous)
+            await self.send('seal',revision=revision);await self.finish_reply()
+        for revision,text in enumerate(('兔子？','兔子……','不是兔子','兔子还是大象','我猜是大象'),4):
+            self.speech.text=text
+            await self.probe(revision,109+revision);await self.until('endpoint')
+            self.assertEqual(self.model.endpoint_calls,revision-3)
+
     async def test_resumed_speech_invalidates_local_invitation_before_seal(self):
         self.peer.animal_cards_enabled=True
         self.speech.text='咱们来猜动物吧！'
