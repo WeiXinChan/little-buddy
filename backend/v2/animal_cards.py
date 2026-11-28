@@ -39,7 +39,7 @@ def complete_opening(text, session):
             OPEN.fullmatch(word) is not None)
 
 
-def propose(text, session, owner, catalogue=()):
+def propose(text, session, owner, catalogue=(), *, visible_image=False):
     if not isinstance(text,str) or session.private_mode or session.management_paused:return None
     # Match the entire utterance. Question punctuation is accepted for game
     # invitations but a tentative answer is left to the semantic path.
@@ -66,7 +66,7 @@ def propose(text, session, owner, catalogue=()):
             if public:
                 sentence='我们一起看看这张图吧。'
                 tools=[dict(kind='show_image',asset_id=view[0])]
-        elif catalogue and word in {'把图片收起来','收起图片','把图收起来'}:
+        elif catalogue and visible_image and word in {'收起来','把图片收起来','收起图片','把图收起来'}:
             action='continue';sentence='好的，把图收起来。'
             tools=[dict(kind='hide_image')]
         else:return None

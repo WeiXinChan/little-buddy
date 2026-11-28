@@ -1393,7 +1393,11 @@ class VoicePeer:
                 # Existing private sessions (including shared re-planning) keep
                 # serial extraction; publication remains at the original gate.
                 if self.animal_cards_enabled:
-                    card=animal_cards.propose(text,self.session,self.card_owner,context.get('image_catalog',()))
+                    cache=self.visual_cache
+                    visible_image=(self.dynamic_enabled and self.display_scope is not None and
+                                   self.cache_live(cache) and cache.visible_until>asyncio.get_running_loop().time())
+                    card=animal_cards.propose(text,self.session,self.card_owner,context.get('image_catalog',()),
+                                              visible_image=visible_image)
                     if card is not None:operation.revision=response_revision
                 card_topic=self.session.topic
                 if card is None and not self.session.private_mode:

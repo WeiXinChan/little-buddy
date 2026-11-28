@@ -110,7 +110,10 @@ class AnimalCards(unittest.IsolatedAsyncioTestCase):
         await turn(picture)
         shown=[e for e in p.socket.events if e['type']=='image_display']
         self.assertEqual([(e['asset_id'],e['action']) for e in shown],[('rabbit','display')])
-        await turn('把图片收起来')
+        display_deadline=p.visual_cache.visible_until
+        self.assertEqual(shown[0]['duration_ms'],6000)
+        await turn('收起来。')
+        self.assertLess(asyncio.get_running_loop().time(),display_deadline)
         self.assertTrue(any(e['type']=='hide' and e['reason']=='requested' for e in p.socket.events))
         self.assertEqual(p.session.game,game)
         await turn(NEW)
@@ -134,3 +137,22 @@ class AnimalCards(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(propose(query,p.session,p.card_owner))
         p.session.private_mode=True
         self.assertIsNone(propose(query,p.session,p.card_owner,catalogue))
+
+    async def test_short_hide_without_visible_image_uses_normal_plan(self):
+        for visibility in ('absent','expired','input_changed'):
+            p=self.peer()
+            for text in (OPEN,'兔子'):
+                await self.turn(p,text,images=True)
+            if visibility!='absent':
+                await self.turn(p,'我想看看兔子的图片',images=True)
+                await p.commands()
+                if p.visual_task:await p.visual_task
+                self.assertTrue(p.display_scope)
+                if visibility=='expired':
+                    p.visual_cache.visible_until=asyncio.get_running_loop().time()
+                else:
+                    await p.handle(json.dumps(dict(v=2,type='advance',epoch=p.epoch,
+                                                   seq=p.sequence+1,revision=p.revision+1)))
+            await self.turn(p,'收起来',images=True)
+            self.assertIn('plan',p.providers.text_calls)
+            self.assertFalse(any(e['type']=='hide' and e['reason']=='requested' for e in p.socket.events))
