@@ -5,10 +5,15 @@ import java.security.MessageDigest
 
 /** Fixed system prompt only. Never accepts a path, text, credential or network source. */
 internal object ClarificationAsset {
-    fun load(assets:AssetManager):ShortArray {
-        val expected=assets.open("v2-local-clarify.sha256").bufferedReader().use{it.readText().trim()}
+    fun load(assets:AssetManager,prompt:String="empty"):ShortArray {
+        val base=when(prompt) {
+            "meaning" -> "v2-local-clarify-meaning"
+            "simple" -> "v2-local-clarify-simple"
+            else -> "v2-local-clarify"
+        }
+        val expected=assets.open("$base.sha256").bufferedReader().use{it.readText().trim()}
         require(expected.matches(Regex("[0-9a-f]{64}")))
-        val bytes=assets.open("v2-local-clarify.pcm").use{input->
+        val bytes=assets.open("$base.pcm").use{input->
             input.readBytesLimited(288000)
         }
         try {

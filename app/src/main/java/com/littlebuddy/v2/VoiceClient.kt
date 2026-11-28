@@ -37,7 +37,7 @@ internal class VoiceClient(private val handler: Handler, private val status: (St
                            private var closeTransport: () -> Unit = {},
                            private val diagnosticScope:PinDiagnostic.Scope=PinDiagnostic.Scope(),
                            private val actualOutput: (Boolean)->Unit = {},
-                           private val clarification: ()->ShortArray = { error("clarification asset unavailable") },
+                           private val clarification: (String)->ShortArray = { error("clarification asset unavailable") },
                            private val outputSlot:OutputSlot?=null,
                            private val failureClassified:(ServerFailure?)->Unit={},
                            private val captureImport:Boolean=false,
@@ -147,7 +147,7 @@ internal class VoiceClient(private val handler: Handler, private val status: (St
         if(!proof.stopped || !proof.released){fail("release");return false}
         return true
     }
-    private fun clarifyLocally(deadline:Long,expectedEpoch:Long,version:Long) {
+    private fun clarifyLocally(deadline:Long,expectedEpoch:Long,version:Long,prompt:String) {
         val ticket=++localSequence
         val capturedSpeech=gate.capturedLastSpeechBootMs
         fun current()=isAwake && active && compatible && !childBlocked && permitted() && !quarantined &&
@@ -155,7 +155,7 @@ internal class VoiceClient(private val handler: Handler, private val status: (St
         if(!isAwake || !active || childBlocked || !permitted() || quarantined || !managementState.mediaAllowed ||
             epoch!=expectedEpoch || gate.revision!=version)return
         check(SystemClock.elapsedRealtime()<deadline)
-        val pcm=clarification()
+        val pcm=clarification(prompt)
         try {
             check(SystemClock.elapsedRealtime()<deadline) // original admission; loading cannot renew it
             if(!isAwake || !active || childBlocked || !permitted() || quarantined || !managementState.mediaAllowed ||
@@ -501,7 +501,7 @@ internal class VoiceClient(private val handler: Handler, private val status: (St
                             try{phases?.event(ClientPhase.INPUT_UNRECOGNIZED,resolvedEpoch,resolvedRevision,
                                 gate.capturedLastSpeechBootMs,wireRevision=resolvedRevision)}catch(_:Throwable){}
                             status("clarify")
-                            clarifyLocally(originalDeadline,resolvedEpoch+1,resolvedRevision)
+                            clarifyLocally(originalDeadline,resolvedEpoch+1,resolvedRevision,event.optString("clarification","empty"))
                         }
                     }
                 }

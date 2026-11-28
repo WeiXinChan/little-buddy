@@ -37,6 +37,7 @@ class FeedbackCore(private val vault: FeedbackVault, private val clock: Feedback
     private var draft: Draft? = null
     private var confirmation: Confirmation? = null
     private var unhealthy = false
+    private val deletionsInFlight = mutableSetOf<String>() // bounded by the 64-record admission limit
     init {
         val saved = vault.load()
         if (saved != null) {
@@ -195,7 +196,7 @@ class FeedbackCore(private val vault: FeedbackVault, private val clock: Feedback
                 val time = now()
                 val entry = materials[id]
                 // Late success never resurrects a withdrawn/expired record. Original key deletion survives.
-                if (entry != null) {
+                if (entry != null && entry.state != FeedbackState.DELETED) {
                     if (receipt.submittedAt < entry.created || receipt.submittedAt > time)
                         throw FeedbackFailure(Failure.INVALID)
                     if (time >= entry.expires() && entry.withdrawn == null) {
@@ -227,21 +228,27 @@ class FeedbackCore(private val vault: FeedbackVault, private val clock: Feedback
         if (materials[id] == null) return
         protectedChange(Operation.WITHDRAW, id, {
             val entry = materials.getValue(id)
-            if (entry.withdrawn == null) entry.withdrawn = time
-            entry.redact(); entry.state = FeedbackState.DELETE_PENDING
+            if (entry.state != FeedbackState.DELETED) {
+                if (entry.withdrawn == null) entry.withdrawn = time
+                entry.redact(); entry.state = FeedbackState.DELETE_PENDING
+            }
         }) // durable intent before provider call; failure is explicit, never 'deleted'
     }
     /** System deletion does not need a live parent grant and cannot submit new material. */
     fun drainDeletions() {
-        val keys = synchronized(this) { now(); materials.values.filter { it.withdrawn != null }.map { it.id } }
+        val keys = synchronized(this) { now(); materials.values.filter { it.withdrawn != null && it.state != FeedbackState.DELETED }.map { it.id } }
         for (id in keys) {
+            // Reserve under the core lock; never hold it across provider IO/callbacks.
+            val target = synchronized(this) { materials[id]?.takeIf {
+                it.withdrawn != null && it.state != FeedbackState.DELETED &&
+                    deletionsInFlight.size < 64 && deletionsInFlight.add(id)
+            } } ?: continue
             try {
                 if (!provider.available()) throw FeedbackFailure(Failure.UNAVAILABLE)
-                val binding=synchronized(this) { materials[id]?.providerBinding }
-                val receipt = provider.withdrawBound(id,binding)
+                val receipt = provider.withdrawBound(id,target.providerBinding)
                 synchronized(this) {
                     val time = now()
-                    materials[id]?.let {
+                    materials[id]?.takeIf { it.withdrawn != null && it.state != FeedbackState.DELETED }?.let {
                         if (receipt.receivedAt < it.created || receipt.receivedAt > time)
                             throw FeedbackFailure(Failure.INVALID)
                         it.withdrawn = minOf(it.withdrawn!!, receipt.receivedAt)
@@ -251,9 +258,11 @@ class FeedbackCore(private val vault: FeedbackVault, private val clock: Feedback
                 }
             } catch (_: Exception) {
                 synchronized(this) {
-                    if (!unhealthy) materials[id]?.let { it.state = FeedbackState.DELETE_FAILED; persist() }
+                    if (!unhealthy) materials[id]?.takeIf { it.withdrawn != null && it.state != FeedbackState.DELETED }?.let {
+                        it.state = FeedbackState.DELETE_FAILED; persist()
+                    }
                 }
-            }
+            } finally { synchronized(this) { deletionsInFlight.remove(id) } }
         }
     }
     @Synchronized fun list(): List<FeedbackView> {

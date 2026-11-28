@@ -14,6 +14,15 @@ class LocalClarifyAssetTest {
    a.fill(0);assertTrue(b.any{it!=0.toShort()})
   }finally{raw.fill(0);a.fill(0);b.fill(0)}
  }
+ @Test fun actualA17PromptsSelectDistinctPackagedAudio(){
+  val directory=Path.of(System.getProperty("clarify.asset")).parent
+  val files=listOf("v2-local-clarify","v2-local-clarify-simple","v2-local-clarify-meaning")
+      .flatMap{base->listOf("$base.pcm","$base.sha256")}.associateWith{Files.readAllBytes(directory.resolve(it))}
+  val manager=AssetManager(files)
+  val prompts=listOf("empty","simple","meaning").map{ClarificationAsset.load(manager,it)}
+  assertEquals(3,prompts.map{it.contentHashCode()}.distinct().size)
+  assertArrayEquals(prompts.first(),ClarificationAsset.load(manager,"../outside"))
+ }
  @Test fun changedHashOversizedEmptyAndOddAssetsAreRejected(){
   for(raw in listOf(bytes().also{it[0]=(it[0].toInt() xor 1).toByte()},ByteArray(288002),ByteArray(0),ByteArray(481))){
    var failed=false;try{ClarificationAsset.load(assets(raw))}catch(_:IllegalArgumentException){failed=true}catch(_:IllegalStateException){failed=true}

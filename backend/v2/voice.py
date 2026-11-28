@@ -104,6 +104,7 @@ def decode(raw):
 class VoicePeer:
     def __init__(self, socket, providers, policy, *, clock=time.monotonic, stream_asr=False, animal_cards_enabled=False, wide_audio_window=False, fixed_solo_greeting=False):
         self.socket, self.providers, self.policy = socket, providers, policy
+        self.continuation = None
         self.session = Session(clock, audio_capacity=4 if wide_audio_window is True else 2)
         self.epoch, self.sequence = 0, -1
         self.capture = bytearray()
@@ -129,6 +130,7 @@ class VoicePeer:
         self.revision = 0
         self.analysis = None
         self.input_resolution = None
+        self.last_empty_scope = None
         self.prompted_revision = None
         self.quarantined = False
         self.suspended = False
@@ -438,6 +440,8 @@ class VoicePeer:
             fields.setdefault('turn', self.session.turn)
             fields.setdefault('revision', self.revision)
         diagnostic=Operation(self,self.epoch,self.revision) if stage_timing.enabled() else None
+        if self.continuation is not None and kind in ('endpoint','decision','open'):
+            await self.continuation.wait_attached()
         async with asyncio.timeout(2):
             await self.socket.send(json.dumps(dict(v=2, type=kind, epoch=self.epoch, **fields)))
         stage={'endpoint':'endpoint_sent','decision':'decision_sent','open':'open_sent','bound':'bound_sent','audio':'first_audio_sent','reply_end':'reply_end','session_end':'session_end','failure':'failure'}.get(kind)
@@ -702,6 +706,7 @@ class VoicePeer:
         if self.quarantined and event['type'] != 'end':
             raise WireError('quarantined')
         self.check_raw_asr()
+        if self.continuation is not None:self.continuation.validate_event(event)
         kind, epoch, seq = event['type'], event['epoch'], event['seq']
         if epoch < self.epoch:
             return  # Revoked audio, ASR and playback callbacks have no effects.
@@ -734,7 +739,12 @@ class VoicePeer:
         if seq != self.sequence + 1:
             raise WireError('sequence')
         self.sequence = seq
+        if (kind in {'end','suspend','advance','management_pause','management_resume'}
+                or kind=='input' and event.get('speech',True)):
+            if self.continuation is not None:self.continuation.cancel()
         if blocked:return
+        if kind in {'wake','wake_solo','management_pause','end'}:
+            self.last_empty_scope = None
         stage={'probe':'probe_received','seal':'seal_received','stop':'stop_received','bind':'bind_received','ack':'ack_received'}.get(kind)
         if stage:stage_timing.mark(stage,self)
         if kind=='scope':
@@ -905,6 +915,7 @@ class VoicePeer:
             if self.recognition_handoff is not None or self.recognition is not None and not self.recognition.done():
                 self.next_probe = (bytes(self.capture), Operation(self, self.epoch, self.revision), self.recognition)
                 return
+            if self.continuation is not None:await self.continuation.probe()
             lease=self.raw_asr
             if lease is not None and lease.operation is None:
                 operation=Operation(self,self.epoch,self.revision)
@@ -1028,8 +1039,15 @@ class VoicePeer:
         await self.owned(operation,self.send,'scope',management_v=1,state='active',**fields)
         ensure_resolved()
         if failure is None:
-            await self.owned(operation,self.send,'decision',meaning='unknown',intent='',revision=operation.revision)
+            scope = (operation.session_id, operation.session.connection, operation.turn, operation.private_mode)
+            prompt = 'meaning' if outcome == 'semantic_unknown' else 'empty'
+            if outcome == 'asr_empty' and self.last_empty_scope == scope:
+                prompt = 'simple'
+            self.last_empty_scope = scope if outcome == 'asr_empty' else None
+            await self.owned(operation,self.send,'decision',meaning='unknown',intent='',
+                             revision=operation.revision,clarification=prompt)
         else:
+            self.last_empty_scope = None
             from backend.dashscope import SpeechTaskError
             if isinstance(failure,(VoiceFault,SafetyFault)):code=failure.code
             elif isinstance(failure,TimeoutError):code='timeout'
@@ -1121,6 +1139,7 @@ class VoicePeer:
         if meaning=='unknown':
             await self.finish_input_analysis(Operation(self,self.epoch,revision),outcome='semantic_unknown')
             return
+        self.last_empty_scope = None
         if meaning in {'volume_up','volume_down'}:
             session,epoch,turn,connection=self.session,self.epoch,self.session.turn,self.session.connection
             key=(session.session,connection,turn,epoch,revision)
@@ -1655,6 +1674,9 @@ class VoicePeer:
         await self.compact_memory(epoch, operation)
         if epoch != self.epoch or not self.session._output_live():
             raise WireError('revoked')
+        if self.continuation is not None:
+            await self.continuation.before_audio()
+            operation.ensure()
         name, start = uuid4().hex, self.session.sent_end
         end = start + len(pcm)//2
         if not self.session.send(replace(self.tts_identity, sequence=self.send_sequence),
@@ -1755,6 +1777,7 @@ class VoicePeer:
     async def monitor(self):
         while not self.closed:
             await asyncio.sleep(.1)
+            if self.continuation is not None:self.continuation.check_deadline()
             self.check_raw_asr()
             if self.quarantined:
                 await self.send('failure', code='voice')

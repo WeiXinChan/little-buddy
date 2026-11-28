@@ -36,7 +36,7 @@ class RC9Preparation(unittest.TestCase):
   for path in (ROOT/'app/src/v2Debug/cpp').rglob('*'):
    if path.is_file():files[path.relative_to(ROOT).as_posix()]=path.read_bytes()
   files['app/src/v2Debug/jniLibs/arm64-v8a/libwali-v2-kws.so']=(ROOT/'app/src/v2Debug/jniLibs/arm64-v8a/libwali-v2-kws.so').read_bytes()
-  for name in ['v2-local-clarify.pcm','v2-local-clarify.sha256','v2-service-failure.pcm','v2-service-failure.sha256']:
+  for name in ['v2-local-clarify.pcm','v2-local-clarify.sha256','v2-local-clarify-simple.pcm','v2-local-clarify-simple.sha256','v2-local-clarify-meaning.pcm','v2-local-clarify-meaning.sha256','v2-service-failure.pcm','v2-service-failure.sha256']:
    files['app/src/v2Debug/assets/'+name]=(ROOT/'app/src/v2Debug/assets'/name).read_bytes()
   for name,data in files.items():
    p=self.root/name;p.parent.mkdir(parents=True,exist_ok=True);p.write_bytes(data)

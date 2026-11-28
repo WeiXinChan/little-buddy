@@ -165,7 +165,8 @@ class StreamTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(any(e['type']=='decision' and e.get('meaning')=='unknown' for e in self.socket.events))
     async def test_empty_and_unknown_keep_existing_resolution_no_audio(self):
         await self.send('wake')
-        for empty in (True,False):
+        for cue in ("empty","simple","meaning","empty"):
+            empty = cue != "meaning"
             self.socket.events.clear();self.port.text='' if empty else '固定合成输入。'
             self.port.endpoint_result=dict(completion='complete',meaning='unknown')
             await self.send('advance',revision=self.peer.revision+1);await self.pcm()
@@ -174,6 +175,7 @@ class StreamTests(unittest.IsolatedAsyncioTestCase):
             if not empty:await self.send('seal',revision=self.peer.revision)
             decisions=[e for e in self.socket.events if e['type']=='decision']
             self.assertEqual(len(decisions),1);self.assertEqual(decisions[0]['meaning'],'unknown')
+            self.assertEqual(decisions[0]['clarification'],cue)
             self.assertEqual({k:decisions[0][k] for k in ('revision','epoch')},{k:scope[k] for k in ('revision','epoch')})
             scopes=[e for e in self.socket.events if e['type']=='scope']
             self.assertEqual(len(scopes),1);self.assertEqual({k:scopes[0][k] for k in scope},scope)
@@ -224,11 +226,14 @@ class StreamTests(unittest.IsolatedAsyncioTestCase):
             await self.send('wake');await self.send('advance',revision=self.peer.revision+1);await self.pcm()
             await self.spin(lambda:len(self.port.calls)>count and len(self.port.calls[-1]['pcm'])>0)
             call=self.port.calls[-1];p=self.peer
+            lease_task=p.raw_asr.task
             if change=='private':p.session.private_mode=not p.session.private_mode
             elif change=='session':p.session=Session(lambda:self.now)
             elif change=='connection':p.session.connection+=1
             else:p.epoch+=1
             await self.send('heartbeat');await self.spin(lambda:call['closed']);self.assertIsNone(p.raw_asr)
+            # Port cleanup can finish before its owning lease task exits.
+            await self.spin(lease_task.done)
             self.assertEqual(call['finish'],0);p.clear_capture()
     async def test_expired_deadline_monitor_revokes_and_no_renew(self):
         await self.begin();await self.spin(lambda:bool(self.port.calls));deadline=self.peer.input_budget.deadline
@@ -317,7 +322,8 @@ class StreamTests(unittest.IsolatedAsyncioTestCase):
             def __init__(self,*args,**kwargs):flags.append(kwargs)
             async def run(self):pass
         def serving(handler,*args,**kwargs):captured.append(handler);return object()
-        socket=SimpleNamespace(request=SimpleNamespace(path='/v2/voice'))
+        from websockets.datastructures import Headers
+        socket=SimpleNamespace(request=SimpleNamespace(path='/v2/voice',headers=Headers()))
         with patch.object(server,'VoicePeer',Peer),patch.object(server,'serve',serving):
             for flag in (False,True):
                 server.voice_server('127.0.0.1',0,object(),'A'*32,self.port,CompanionPolicy(),stream_asr=flag)

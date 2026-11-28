@@ -18,7 +18,7 @@ class Wire:
         e=json.loads(raw);self.events.append(e);await self.outgoing.put(e)
     async def close(self,*a):pass
 class SpeechFixture(Speech):
-    def __init__(self):self.mode='valid';self.calls=0
+    def __init__(self):self.mode='valid';self.calls=0;self.text='我们接着想象小船。'
     @asynccontextmanager
     async def recognize(self,rate):
         self.calls+=1;owner=self
@@ -26,7 +26,7 @@ class SpeechFixture(Speech):
             async def write(self,pcm):pass
             async def finish(self):
                 if owner.mode=='asr_error':raise RuntimeError('SYNTHETIC_PRIVATE_EXCEPTION')
-                return '' if owner.mode=='empty' else '我们接着想象小船。'
+                return '' if owner.mode=='empty' else owner.text
         yield R()
 class EndpointModel(Model):
     def __init__(self):
@@ -148,7 +148,7 @@ class ResolutionProtocol(FullProtocol):
     async def test_empty_asr_can_reproduce_unknown_then_15s_without_endpoint(self):
         self.speech.mode='empty';before=len(self.peer.session.public)
         await self.probe(1,110);e=await self.until('decision')
-        self.assertEqual(set(e),{'v','type','epoch','meaning','intent','revision'})
+        self.assertEqual(e['clarification'],'empty')
         self.assertEqual(e['meaning'],'unknown');self.assertFalse(self.peer.awaiting_input)
         self.assertEqual(self.peer.capture,bytearray());self.assertIsNone(self.peer.input_budget.anchor)
         self.assertEqual(self.peer.session.deadline,0);self.assertEqual(len(self.peer.session.public),before)
@@ -163,6 +163,15 @@ class ResolutionProtocol(FullProtocol):
         endpoint=await self.until('endpoint');self.assertEqual(endpoint['revision'],2)
         await self.send('seal',revision=2);await self.finish_reply()
         self.assertEqual(self.peer.session.turn,2)
+    async def test_second_empty_after_client_stop_simplifies_prompt(self):
+        self.speech.mode='empty'
+        await self.probe(1,110)
+        self.assertEqual((await self.until('decision'))['clarification'],'empty')
+        self.epoch+=1;self.seq=0
+        await self.send('stop',intent='')
+        await self.probe(2,111)
+        self.assertEqual((await self.until('decision'))['clarification'],'simple')
+        self.assertIsNone(self.peer.input_budget.anchor)
     async def assert_failure_path(self,mode):
         self.speech.mode=mode;self.model.fail=mode=='endpoint_error'
         await self.probe(1,110);e=await self.until('failure')
@@ -174,11 +183,12 @@ class ResolutionProtocol(FullProtocol):
     async def test_asr_exception_can_reproduce_unknown_then_15s_without_endpoint(self):await self.assert_failure_path('asr_error')
     async def test_endpoint_exception_can_reproduce_unknown_then_15s_without_endpoint(self):await self.assert_failure_path('endpoint_error')
     async def test_normal_semantic_unknown_only_resolves_after_complete_seal(self):
-        self.model.semantic_unknown=True
+        self.model.semantic_unknown=True;self.speech.text='把那个换一下'
         await self.probe(1,110);await self.until('endpoint')
         self.assertTrue(self.peer.awaiting_input)
         await self.send('seal',revision=1);e=await self.until('decision')
         self.assertEqual(e['meaning'],'unknown');self.assertFalse(self.peer.awaiting_input)
+        self.assertEqual(e['clarification'],'meaning')
         self.assertIsNone(self.peer.input_budget.anchor);self.assertEqual(self.peer.session.turn,1)
     async def test_incomplete_and_thinking_are_not_forced_sealed_or_resolved(self):
         self.model.semantic_unknown=True;self.model.completion='incomplete'
