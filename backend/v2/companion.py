@@ -15,6 +15,7 @@ from backend.v2.review import ReviewDecision,QualityFault
 from backend.v2.images import DefaultImages
 from backend.v2.dynamic_images import ImageFailure
 from backend.v2.image_descriptions import MinimalDescription, compile_description, ImageAllowance, ExplicitImageRequest, explicit_request, catalogue_view, VOCAB
+from backend.v2.models import REALTIME_TEXT_MODEL
 from backend.v2.models import TEXT_MODELS, SCHEMA_MODELS, OMNI_TEXT_MODEL, UnsupportedTextModel
 from backend.v2.diagnostics import mark_contract,mark_contract_detail
 from backend.v2.story_rules import obeys_turn_limit,constraint_proposal,turn_limit,sentence_count
@@ -677,7 +678,7 @@ class DashScopeModel:
     def __init__(self, speech, *, model=None):
         self.speech = speech
         self.model = speech.llm if model is None else model
-        if not isinstance(self.model,str) or self.model not in TEXT_MODELS:raise UnsupportedTextModel()
+        if not isinstance(self.model,str) or self.model not in TEXT_MODELS or self.model==REALTIME_TEXT_MODEL:raise UnsupportedTextModel()
         self.last_status = None
         self.last_code = None
         self.usage = dict(requests=0, failures=0, prompt_tokens=0, completion_tokens=0)

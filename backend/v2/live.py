@@ -28,7 +28,8 @@ def notify_ready():
 async def serve_checked(args,prepared,*,stop=None,ready=None):
     from backend.dashscope import http_client
     from backend.v2.speech import V2Speech
-    from backend.v2.companion import CompanionPolicy,DashScopeModel,UnifiedProviders
+    from backend.v2.companion import CompanionPolicy,UnifiedProviders
+    from backend.v2.runtime import text_provider
     from backend.v2.server import voice_server
     from backend.v2.files import disable_core_dumps
     from backend.v2.image_runtime import configured_images
@@ -48,7 +49,7 @@ async def serve_checked(args,prepared,*,stop=None,ready=None):
             speech=V2Speech(http,key=prepared.provider_key,**prepared.config)
             async with configured_images(http,getattr(prepared,'images',None)) as images, \
                        configured_feedback(getattr(prepared,'feedback',None),prepared.token) as feedback:
-                bundle=UnifiedProviders(speech,DashScopeModel(speech),dynamic_images=images)
+                bundle=UnifiedProviders(speech,text_provider(speech),dynamic_images=images)
                 async with voice_server('127.0.0.1',args.port,prepared.tls,prepared.token,bundle,
                                         CompanionPolicy(),expires_at=prepared.expires_at,feedback=feedback,failure_observation=observation,
                                         stream_asr=getattr(args,'stream_asr',False),animal_cards_enabled=getattr(args,'animal_cards',False),

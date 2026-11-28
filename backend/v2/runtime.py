@@ -14,7 +14,7 @@ from importlib.metadata import version, PackageNotFoundError
 from backend.v2.speech import V2Speech
 from backend.v2.companion import DashScopeModel, UnifiedProviders
 from backend.v2.files import read_checked
-from backend.v2.models import TEXT_MODELS, model_policy, UnsupportedTextModel
+from backend.v2.models import REALTIME_TEXT_MODEL, TEXT_MODELS, model_policy, UnsupportedTextModel
 
 FIELDS = {'workspace': 'DASHSCOPE_WORKSPACE', 'region': 'DASHSCOPE_REGION',
           'asr': 'DASHSCOPE_ASR_MODEL', 'llm': 'DASHSCOPE_LLM_MODEL',
@@ -49,6 +49,13 @@ def settings(*, environment=None, service_env=None):
     return result
 
 
+def text_provider(speech):
+    if speech.llm==REALTIME_TEXT_MODEL:
+        from backend.v2.realtime_text import RealtimeText
+        return RealtimeText(speech)
+    return DashScopeModel(speech)
+
+
 def providers(http, *, environment=None, service_env=None, credential_directory=None):
     environment = os.environ if environment is None else environment
     config = settings(environment=environment, service_env=service_env)
@@ -62,7 +69,7 @@ def providers(http, *, environment=None, service_env=None, credential_directory=
         speech = V2Speech(http, key=key, **config)
     except (OSError, UnicodeError, ValueError):
         raise ValueError('V2 provider credential unavailable or invalid') from None
-    return UnifiedProviders(speech, DashScopeModel(speech))
+    return UnifiedProviders(speech, text_provider(speech))
 
 
 def manifest(config):
