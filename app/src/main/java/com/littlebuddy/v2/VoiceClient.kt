@@ -31,17 +31,19 @@ internal class VoiceClient(private val handler: Handler, private val status: (St
                            private val sessionEnded: () -> Unit = {},
                            private val requiredContract: String? = null,
                            private val ready: () -> Unit = {},
-                           private val http: OkHttpClient = OkHttpClient.Builder().retryOnConnectionFailure(false)
+                           private var http: OkHttpClient = OkHttpClient.Builder().retryOnConnectionFailure(false)
                                .followRedirects(false).followSslRedirects(false).proxy(java.net.Proxy.NO_PROXY)
                                .connectTimeout(4, TimeUnit.SECONDS).build(),
-                           private val closeTransport: () -> Unit = {},
+                           private var closeTransport: () -> Unit = {},
                            private val diagnosticScope:PinDiagnostic.Scope=PinDiagnostic.Scope(),
                            private val actualOutput: (Boolean)->Unit = {},
                            private val clarification: (String)->ShortArray = { error("clarification asset unavailable") },
                            private val outputSlot:OutputSlot?=null,
                            private val failureClassified:(ServerFailure?)->Unit={},
                            private val captureImport:Boolean=false,
-                           private val transportRetired:(TransportRetirement)->Unit={}) {
+                           private val transportRetired:(TransportRetirement)->Unit={},
+                           private val freshTransport:(()->VoiceTransport)?=null,
+                           private val inputWaitRetired:(InputWaitRetirement)->Unit={}) {
     private var importingCapture=captureImport
     private var importWakeBoot:Long?=null
     fun beginCaptureImport(wakeBoot:Long){check(importingCapture && active && compatible && permitted());importWakeBoot=wakeBoot}
@@ -53,7 +55,65 @@ internal class VoiceClient(private val handler: Handler, private val status: (St
     val idleForCaptureRestart get()=active && compatible && !isAwake && !childBlocked && !managementPending &&
         managementState.mediaAllowed && !outputBusy && !player.suspended && player.binding==null && !quarantined && permitted()
     private var trustedServiceFailure=false
+    private var lastEndpointScope:ManagementScope?=null
+    private var inboundInputScope:ManagementScope?=null
+    private var inboundInputKind=PinDiagnostic.InputExpiryOrigin.NONE
+    private var waitRetirement:InputWaitRetirement?=null
     private var transportRetirement:TransportRetirement?=null
+    private val continuation=OriginalContinuation(SystemClock::elapsedRealtime)
+    private var resumeFrame:JSONObject?=null
+    private var resumeAuthority:TransportRetirement?=null
+    private var resumeScope:ManagementScope?=null
+    private var continuedDeadline:Long?=null
+    private var connectAddress:String?=null
+    private var connectCredential:String?=null
+    private fun beginContinuation(authority:TransportRetirement):Boolean {
+        if(!mayRetireTransport() || !isAwake || player.suspended || localTicket!=null)return false
+        if(!continuation.canBegin(serverScope,player.binding))return false
+        val frozen=try{if(player.binding==null)0L else player.freezeContinuationHead()}catch(_:Exception){player.stop();fail("release");return true}
+        val frame=continuation.begin(serverScope,player.binding,frozen)
+        val stopped=player.stop(TrackEndReason.RECONNECT)
+        if(!stopped.stopped || !stopped.released){continuation.clear();fail("release");return true}
+        if(frame==null)return false // Unacknowledged physical progress cannot be guessed.
+        resumeAuthority=authority;resumeScope=serverScope
+        resumeEvent(PinDiagnostic.RuntimeStage.RESUME_BEGIN,head=frozen)
+        images?.clear()
+        handler.removeCallbacks(heartbeat)
+        if(!retireTransport()){continuation.clear();fail("release");return true}
+        if(!mayRetireTransport() || SystemClock.elapsedRealtime()>=continuation.deadline){resumeFailed("network");return true}
+        try {
+            val next=freshTransport?.invoke() ?: VoiceTransport(http.newBuilder().connectionPool(okhttp3.ConnectionPool()).build(),{})
+            http=next.http;closeTransport=next.close
+            if(!mayRetireTransport() || SystemClock.elapsedRealtime()>=continuation.deadline){resumeFailed("expired");return true}
+            resumeFrame=frame
+            openSocket(checkNotNull(connectAddress),checkNotNull(connectCredential),true)
+        } catch(error:Exception){resumeFailed("network",TransportRetirement.transientIo(error))}
+        return true
+    }
+    private fun resumeFailed(code:String,allowWake:Boolean=true) {
+        val authority=resumeAuthority?.takeIf{allowWake && mayRetireTransport() && resumeScope==serverScope}
+        resumeEvent(PinDiagnostic.RuntimeStage.RESUME_REJECTED)
+        continuation.clear();resumeFrame=null;resumeAuthority=null;resumeScope=null;continuedDeadline=null
+        fail(code,retired=authority)
+    }
+    private fun finishInputExpiry(error:InputResponseExpired,origin:PinDiagnostic.InputExpiryOrigin) {
+        val scope=lastEndpointScope
+        waitRetirement=InputWaitRetirement.admit(error,gate.revision,
+            scope!=null && scope.epoch==epoch && scope.revision==gate.revision && serverScope?.let{it.session==scope.session && it.turn==scope.turn}==true,
+            mayRetireTransport() && isAwake,player.binding!=null && !player.suspended && responseRevision==gate.revision)
+        waitEvent(PinDiagnostic.RuntimeStage.INPUT_DEADLINE,origin)
+        if(waitRetirement!=null){waitEvent(PinDiagnostic.RuntimeStage.INPUT_WAIT_EXPIRED,origin);fail("input_wait_expired",PinDiagnostic.PumpStep.INPUT_RESPONSE_DEADLINE)}
+        else fail("playback",PinDiagnostic.PumpStep.INPUT_RESPONSE_DEADLINE)
+    }
+    private fun waitEvent(stage:PinDiagnostic.RuntimeStage,origin:PinDiagnostic.InputExpiryOrigin=PinDiagnostic.InputExpiryOrigin.NONE) {
+        val decision=when(gate.lastDecision){Completion.COMPLETE->PinDiagnostic.InputDecision.COMPLETE;Completion.INCOMPLETE->PinDiagnostic.InputDecision.INCOMPLETE;Completion.THINKING->PinDiagnostic.InputDecision.THINKING;null->PinDiagnostic.InputDecision.NONE}
+        PinDiagnostic.runtime(PinDiagnostic.RuntimeEvent(stage,diagnosticScope,inputDecision=decision,inputExpiryOrigin=origin,inputProbeCount=gate.probeCount,
+            inputDeadlineBootMs=gate.responseDeadline,inputLastSpeechBootMs=gate.capturedLastSpeechBootMs,inputRevision=gate.revision))
+    }
+    private fun resumeEvent(stage:PinDiagnostic.RuntimeStage,deadline:Long=continuation.deadline,head:Long=player.nativeProof().observedHead,phase:String?=continuation.phase) {
+        PinDiagnostic.runtime(PinDiagnostic.RuntimeEvent(stage,diagnosticScope,resumeDeadlineBootMs=deadline,resumeHead=head,resumePhase=when(phase){"probe"->PinDiagnostic.ResumePhase.PROBE;"bound"->PinDiagnostic.ResumePhase.BOUND;else->PinDiagnostic.ResumePhase.NONE},
+            resumeEpoch=epoch,resumeRevision=gate.revision))
+    }
     private fun mayRetireTransport()=active && compatible && requiredContract!=null && permitted() &&
         !childBlocked && !managementPending && managementState.mediaAllowed && !quarantined
     private var serverScope:ManagementScope?=null
@@ -118,8 +178,8 @@ internal class VoiceClient(private val handler: Handler, private val status: (St
     }
     private val phases=if(ClientPhasePort.enabled())ClientPhases(diagnosticScope,SystemClock::elapsedRealtime) else null
     private val gate: InputGate = InputGate(waits, SystemClock::elapsedRealtime,
-        { version -> phases?.clear();entryGate.clear(); childVolume.clear(); images?.inputChanged(); send("advance", "revision" to version); candidate();status("listening") },
-        { version -> val seq=sequence;if(send("probe", "revision" to version))phase(ClientPhase.PROBE_SENT,version,seq=seq) },
+        { version -> lastEndpointScope=null;continuation.clear();continuedDeadline=null;phases?.clear();entryGate.clear(); childVolume.clear(); images?.inputChanged(); send("advance", "revision" to version); candidate();status("listening") },
+        { version -> val seq=sequence;if(send("probe", "revision" to version)){phase(ClientPhase.PROBE_SENT,version,seq=seq);waitEvent(PinDiagnostic.RuntimeStage.INPUT_PROBE)} },
         { version -> val seq=sequence;if(send("seal", "revision" to version))phase(ClientPhase.SEAL_SENT,version,seq=seq); inputSerial++ ; outputBusy = true;status("thinking") },
         { send("wake_solo", "age_ms" to (15000L - (gateDeadline() - SystemClock.elapsedRealtime()))); outputBusy = true;status("thinking") },
         { send("thinking_prompt", "revision" to gateVersion()); status("waiting_thinking") },
@@ -134,6 +194,7 @@ internal class VoiceClient(private val handler: Handler, private val status: (St
     private var playerName: String? = null
     private val player = Playback({ createTrack() },
         SystemClock::elapsedRealtime) { ack ->
+        continuation.heard(ack)
         observed(ack)
         if (ack.completed && responseRevision == gate.revision && ack.binding.epoch == epoch) gate.effectivePlayed()
         if (!allowAck(ack)) return@Playback
@@ -150,12 +211,10 @@ internal class VoiceClient(private val handler: Handler, private val status: (St
     }
     private fun createTrack():TrackPort {
         val nativeTicket=++nativeTrackSequence
-        val key=phases?.bindingKey
+        val key=phases?.bindingKey ?: ClientPhases.Key(epoch,gate.revision,-1)
+        val capturedSpeech=gate.capturedLastSpeechBootMs
         fun create(route:()->Unit):TrackPort=AndroidTrack(handler,com.littlebuddy.v2.parent.ParentPlaybackSettings(childVolume.value,playbackSettings.rate,playbackSettings.durationSeconds),
-            phase=if(key==null)null else {metric->
-                if(active && !childBlocked && permitted() && epoch==key.epoch && gate.revision==key.revision)
-                    phases?.track(key,metric,gate.capturedLastSpeechBootMs)
-            }) {
+            phase=if(phases==null)null else {metric->phases.trackOwned(key,metric,capturedSpeech)}) {
             // Android may already have queued the listener when release removes it.
             if(active && nativeTicket==nativeTrackSequence && (player.binding!=null || player.localActive))route()
         }
@@ -174,6 +233,11 @@ internal class VoiceClient(private val handler: Handler, private val status: (St
             if (!permitted()) { fail("lifecycle"); return }
             var step=PinDiagnostic.PumpStep.COMPATIBILITY
             try {
+                if(continuation.waiting) {
+                    if(SystemClock.elapsedRealtime()>=continuation.deadline){resumeFailed("expired");return}
+                    handler.postDelayed(this,10);return
+                }
+                continuedDeadline?.let{check(SystemClock.elapsedRealtime()<it)}
                 if (!compatible) check(SystemClock.elapsedRealtime()<compatibilityDeadline)
                 step=PinDiagnostic.PumpStep.MANAGEMENT_DEADLINE; managementState.checkDeadline()
                 if (compatible && !childBlocked) {
@@ -181,7 +245,10 @@ internal class VoiceClient(private val handler: Handler, private val status: (St
                     step=PinDiagnostic.PumpStep.PLAYER_TICK;player.tick()
                     step=PinDiagnostic.PumpStep.ENDPOINT_TICK;if(!importingCapture)gate.tick(outputBusy)
                 }
-            } catch (_: Exception) { fail("playback",step); return }
+            } catch (error: Exception) {
+                if(error is InputResponseExpired){finishInputExpiry(error,PinDiagnostic.InputExpiryOrigin.PUMP);return}
+                fail("playback",step); return
+            }
             handler.postDelayed(this, 10)
         }
     }
@@ -199,13 +266,23 @@ internal class VoiceClient(private val handler: Handler, private val status: (St
                 !address.contains('@') && !address.contains('?') && !address.contains('#'))
         require(token.matches(Regex("[a-zA-Z0-9]{32,256}")))
         PinDiagnostic.event(PinDiagnostic.Stage.WSS,PinDiagnostic.Reason.BEGIN)
-        active = true;endedByExpiry=false;transportRetirement=null
+        active = true;endedByExpiry=false;transportRetirement=null;continuation.reset();continuedDeadline=null
+        connectAddress=address;connectCredential=token
         epoch = 0; sequence = 0; helpScope.clear(); serverScope=null
-        val request = Request.Builder().url(address).header("Authorization", "Bearer $token").build()
+        openSocket(address,token,false)
+    }
+    private fun openSocket(address:String,token:String,resuming:Boolean) {
+        val request = Request.Builder().url(address).header("Authorization", "Bearer $token").header("X-R11",if(resuming)"resume2" else "offer2").build()
         socket = http.newWebSocket(request, object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) { handler.post {
                 if (socket !== webSocket || !active) return@post
                 PinDiagnostic.event(PinDiagnostic.Stage.WSS,PinDiagnostic.Reason.SUCCESS)
+                if(resuming) {
+                    if(!continuation.waiting || !permitted() || SystemClock.elapsedRealtime()>=continuation.deadline){resumeFailed("network");return@post}
+                    val frame=checkNotNull(resumeFrame);resumeFrame=null
+                    if(!webSocket.send(frame.toString()))resumeFailed("network")
+                    return@post
+                }
                 if (requiredContract!=null) {
                     compatible=false; compatibilityDeadline=SystemClock.elapsedRealtime()+4000
                     send("scope"); status("compatibility")
@@ -216,7 +293,11 @@ internal class VoiceClient(private val handler: Handler, private val status: (St
                 val receivedBoot=if(phases!=null)SystemClock.elapsedRealtime() else -1L
                 handler.post {
                 if (socket !== webSocket || !active) return@post
-                try { receive(text,receivedBoot) } catch (error: Exception) { PinDiagnostic.runtimeError(PinDiagnostic.Stage.PROTOCOL,error); fail("protocol") }
+                try { receive(text,receivedBoot) } catch (error: Exception) {
+                    if(error is InputResponseExpired && inboundInputScope?.revision==gate.revision && inboundInputScope?.epoch==epoch)
+                        finishInputExpiry(error,inboundInputKind)
+                    else {PinDiagnostic.runtimeError(PinDiagnostic.Stage.PROTOCOL,error);fail("protocol")}
+                }
             } }
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
                 handler.post { if (socket === webSocket && active) {
@@ -225,18 +306,23 @@ internal class VoiceClient(private val handler: Handler, private val status: (St
                         PinDiagnostic.event(PinDiagnostic.Stage.WSS,PinDiagnostic.Reason.AUTH_DENIED)
                     else if(response!=null && response.code>=400)
                         PinDiagnostic.event(PinDiagnostic.Stage.WSS,PinDiagnostic.Reason.HTTP_FAILED)
-                    transportRetirement=TransportRetirement.admit(webSocket,socket,active && compatible && requiredContract!=null,mayRetireTransport(),error=t,httpResponse=response!=null)
+                    val authority=TransportRetirement.admit(webSocket,socket,active && compatible && requiredContract!=null,mayRetireTransport(),error=t,httpResponse=response!=null)
+                    if(continuation.waiting){resumeFailed("network",authority!=null);return@post}
+                    if(authority!=null && beginContinuation(authority))return@post
+                    transportRetirement=authority
                     fail("network")
                 } }
             }
             override fun onClosing(webSocket:WebSocket,code:Int,reason:String) {
                 handler.post { if(socket===webSocket && active) {
+                    if(continuation.waiting){resumeFailed("closed",false);return@post}
                     transportRetirement=TransportRetirement.admit(webSocket,socket,active && compatible && requiredContract!=null,mayRetireTransport(),closeCode=code)
                     fail("closed")
                 } }
             }
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
                 handler.post { if (socket === webSocket && active) {
+                    if(continuation.waiting){resumeFailed("closed",false);return@post}
                     transportRetirement=TransportRetirement.admit(webSocket,socket,active && compatible && requiredContract!=null,mayRetireTransport(),closeCode=code)
                     fail("closed")
                 } }
@@ -244,14 +330,16 @@ internal class VoiceClient(private val handler: Handler, private val status: (St
         })
     }
     private fun send(kind: String, vararg values: Pair<String, Any>): Boolean {
-        if (!active || !permitted()) return false
+        if (!active || !permitted() || continuation.waiting || (kind=="probe" && continuation.followingRevision==gate.revision)) return false
         val message = JSONObject().put("v", 2).put("type", kind).put("epoch", epoch).put("seq", sequence++)
         values.forEach { message.put(it.first, it.second) }
         val current = socket ?: return false
+        continuation.sent(kind)
         if (current.queueSize() > 64000 || !current.send(message.toString())) { fail("backpressure"); return false }
         return true
     }
     private fun receive(text: String,receivedBoot:Long=-1) {
+        inboundInputScope=null;inboundInputKind=PinDiagnostic.InputExpiryOrigin.NONE
         if (!permitted()) { close(); return }
         wirePoint=PinDiagnostic.WirePoint.ENVELOPE;wireKind=PinDiagnostic.WireKind.UNPARSED
         require(text.length <= 16000 && text.toByteArray(Charsets.UTF_8).size <= 16000)
@@ -260,7 +348,29 @@ internal class VoiceClient(private val handler: Handler, private val status: (St
         wirePoint=PinDiagnostic.WirePoint.ENVELOPE
         require(event.getInt("v") == 2)
         if (event.getLong("epoch") != epoch) return
+        if(continuation.waiting) {
+            if(event.optString("type")=="resumed") {
+                val resumed=continuation.accepted(event,sequence,ackSequence)
+                check(mayRetireTransport() && serverScope==resumeScope && resumed.revision==gate.revision)
+                sequence=resumed.nextSequence;ackSequence=resumed.nextAck
+                try{resumed.binding?.let{player.bind(it,resumed.head)}}catch(_:Exception){fail("release");return}
+                continuedDeadline=resumed.deadline;resumeAuthority=null;resumeScope=null
+                resumeEvent(PinDiagnostic.RuntimeStage.RESUME_ACCEPTED,resumed.deadline,resumed.head,resumed.phase)
+                heartbeat.run()
+            } else if(event.optString("type")=="failure")resumeFailed("protocol",false)
+            else fail("protocol")
+            return
+        }
         val kind=event.getString("type");wireKind=PinDiagnostic.wireKind(kind);wirePoint=PinDiagnostic.WirePoint.DISPATCH
+        if(kind in setOf("endpoint","decision")) {
+            if(event.getLong("revision")!=gate.revision)return
+            val known=serverScope
+            if(known!=null) {
+                if((event.has("session") && event.getString("session")!=known.session) || (event.has("turn") && event.getLong("turn")!=known.turn))return
+                inboundInputScope=known.copy(epoch=epoch,revision=gate.revision)
+                inboundInputKind=if(kind=="endpoint")PinDiagnostic.InputExpiryOrigin.ENDPOINT else PinDiagnostic.InputExpiryOrigin.DECISION
+            }
+        }
         if (childBlocked && kind !in setOf("scope", "management_state", "revoke", "failure")) return
         if (!compatible && kind!="scope") { if (kind=="failure") fail("incompatible"); return }
         when (kind) {
@@ -302,14 +412,24 @@ internal class VoiceClient(private val handler: Handler, private val status: (St
                     }
                 }
             }
+            "r11_pending" -> {
+                if(event.getLong("revision")!=gate.revision || !gate.awaitingResponse || !isAwake || !mayRetireTransport())return
+                val scope=managementScope(event);bindNormalScope(scope)
+                continuation.checkpoint(event,scope,null,gateDeadline(),gate.capturedLastSpeechBootMs)
+                resumeEvent(PinDiagnostic.RuntimeStage.RESUME_OFFER)
+            }
             "endpoint" -> {
+                if(event.has("r11_ticket"))continuation.discardOffer() // No ambiguous seal replay from an endpoint receipt.
                 val completion=Completion.valueOf(event.getString("completion").uppercase())
                 val version=event.getLong("revision")
                 var accepted=false
                 try{accepted=gate.decision(version,completion)}finally{
                     phase(ClientPhase.ENDPOINT_RECEIVED,version,receivedBoot=receivedBoot,accepted=accepted)
                 }
-                if(accepted)status(completion.eyeStatus())
+                if(accepted){
+                    lastEndpointScope=inboundInputScope
+                    waitEvent(PinDiagnostic.RuntimeStage.ENDPOINT_DECISION);status(completion.eyeStatus())
+                }
             }
             "open" -> {
                 if (event.getLong("revision") != gate.revision) {phase(ClientPhase.OPEN_RECEIVED,event.getLong("revision"),receivedBoot=receivedBoot,accepted=false);return}
@@ -336,7 +456,10 @@ internal class VoiceClient(private val handler: Handler, private val status: (St
                 try{if(active && !childBlocked && permitted() && responseRevision==gate.revision && player.binding==null)
                     phases?.bound(epoch,gate.revision,event.getInt("stream"),gate.capturedLastSpeechBootMs,receivedBoot)
                 }catch(_:Throwable){}
-                player.bind(Binding(epoch, checkNotNull(playerName), event.getInt("stream")))
+                val binding=Binding(epoch,checkNotNull(playerName),event.getInt("stream"))
+                player.bind(binding)
+                continuation.checkpoint(event,checkNotNull(serverScope),binding,gateDeadline(),gate.capturedLastSpeechBootMs)
+                if(continuation.canBegin(serverScope,binding))resumeEvent(PinDiagnostic.RuntimeStage.RESUME_OFFER)
                 images?.bind(ImageScope(ackIdentity!!.getString("session"), ackIdentity!!.getLong("turn"), epoch, gate.revision))
             }
             "audio" -> {
@@ -349,6 +472,8 @@ internal class VoiceClient(private val handler: Handler, private val status: (St
                 wirePoint=PinDiagnostic.WirePoint.AUDIO_ENQUEUE
                 val enqueued=player.enqueue(AudioPacket(binding, event.getString("segment"), event.getLong("start"),
                                            event.getLong("end"), pcm))
+                val sentence=if(event.has("r11_sentence_end"))event.get("r11_sentence_end").also{require(it is Boolean)} as Boolean else false
+                if(enqueued)continuation.queued(binding,event.getLong("end"))
                 try{if(enqueued && binding==player.binding && responseRevision==gate.revision && active && !childBlocked && permitted())
                     phases?.firstAudio(epoch,gate.revision,binding.stream,gate.capturedLastSpeechBootMs,receivedBoot)
                 }catch(_:Throwable){}
@@ -380,7 +505,7 @@ internal class VoiceClient(private val handler: Handler, private val status: (St
                         }
                     }
                 }
-                "new_turn" -> interrupt(event.optString("intent", ""),preservePublicImage=true)
+                "new_turn" -> interrupt(event.optString("intent", ""),preservePublicImage=true,preserveContinuation=true)
                 "stop" -> { gate.noResponseExpected(); interrupt() }
                 else -> status("clarify") // Unknown recognition never resumes audio.
             }
@@ -436,7 +561,7 @@ internal class VoiceClient(private val handler: Handler, private val status: (St
                 reveal(event.getString("effect"),event.getInt("topic"))
             }
             "thinking_wait" -> status(inputEyeStatus())
-            "reply_end" -> { completed(event.getLong("head"), event.getInt("public_facts")); outputBusy = false; gate.interaction(); status(inputEyeStatus()) }
+            "reply_end" -> { continuation.finish();continuedDeadline=null;player.completed(event.getLong("head"));completed(event.getLong("head"), event.getInt("public_facts")); outputBusy = false; gate.interaction(); status(inputEyeStatus()) }
             "session_end" -> {
                 if (!SessionTermination.accepts(event.optString("reason"), active, permitted(), childBlocked,
                     event.optLong("epoch",-1)==epoch && imageScopeCurrent(event))) return
@@ -541,7 +666,7 @@ internal class VoiceClient(private val handler: Handler, private val status: (St
             wireInt(event,"topic"),event.getString("token"),ImageAsset(id,sha,width,height),event.getString("image_id"),source)
     }
     fun input(samples: ShortArray, count: Int, speech: Boolean = true, capturedAt: Long = SystemClock.elapsedRealtime()) {
-        if (!permitted() || !compatible || childBlocked || !managementState.mediaAllowed) { samples.fill(0); return }
+        if (continuation.waiting || (continuation.followingRevision==gate.revision || (continuation.freezesInput && !speech)) || !permitted() || !compatible || childBlocked || !managementState.mediaAllowed) { samples.fill(0); return }
         val age = SystemClock.elapsedRealtime() - capturedAt
         require(age in 0..20000) { "capture age" }
         require(count in 1..3200)
@@ -560,6 +685,7 @@ internal class VoiceClient(private val handler: Handler, private val status: (St
     }
     fun frame(samples: ShortArray, speech: Boolean, capturedAt: Long = SystemClock.elapsedRealtime()) {
         if (childBlocked || !managementState.mediaAllowed) { samples.fill(0); return }
+        if(continuation.waiting){samples.fill(0);if(speech)resumeFailed("network");return}
         if (speech && !cancelClarification()) {samples.fill(0);return}
         if (speech) gate.speech(capturedAt) else gate.quiet()
         input(samples, samples.size, speech, capturedAt)
@@ -572,7 +698,10 @@ internal class VoiceClient(private val handler: Handler, private val status: (St
             images?.inputChanged(); player.suspendOutput(); send("suspend")
         }
     }
-    fun interrupt(intent: String = "", preservePublicImage: Boolean = false) {
+    fun interrupt(intent: String = "", preservePublicImage: Boolean = false,preserveContinuation:Boolean=false) {
+        if(preserveContinuation && continuation.followingRevision==gate.revision)continuation.discardOffer()
+        else {continuation.clear();continuedDeadline=null}
+        resumeFrame=null;resumeAuthority=null;resumeScope=null
         if(preservePublicImage)images?.inputChanged() else images?.clear()
         phases?.clear()
         val stopped = player.stop() // First: local mute, generation revoke, flush, stop/release.
@@ -582,37 +711,52 @@ internal class VoiceClient(private val handler: Handler, private val status: (St
         if (!stopped.stopped || !stopped.released) { fail("release"); return }
         send("stop", "intent" to intent) // Only after local native calls completed.
     }
-    private fun fail(code: String,pumpStep:PinDiagnostic.PumpStep=PinDiagnostic.PumpStep.NONE) {
-        val retirement=transportRetirement?.takeIf{it.belongsTo(socket) && code in setOf("network","closed") && mayRetireTransport()}
+    private fun fail(code: String,pumpStep:PinDiagnostic.PumpStep=PinDiagnostic.PumpStep.NONE,retired:TransportRetirement?=null) {
+        val incomplete=waitRetirement?.takeIf{code=="input_wait_expired"}
+        val retirement=retired ?: transportRetirement?.takeIf{it.belongsTo(socket) && code in setOf("network","closed") && mayRetireTransport()}
         PinDiagnostic.runtime(PinDiagnostic.RuntimeEvent(PinDiagnostic.RuntimeStage.CLIENT_FAIL,diagnosticScope,
             source=PinDiagnostic.failSource(code),wire=if(code=="protocol" || code.startsWith("server_"))wireKind else PinDiagnostic.WireKind.NONE,
             point=if(code=="protocol" || code.startsWith("server_"))wirePoint else PinDiagnostic.WirePoint.NONE,pump=pumpStep,
-            recoveryEligible=retirement!=null || (trustedServiceFailure && ServerFailure.entries.any{it.localCode==code && it.wakeRecoveryCandidate})))
+            recoveryEligible=incomplete!=null || retirement!=null || (trustedServiceFailure && ServerFailure.entries.any{it.localCode==code && it.wakeRecoveryCandidate})))
         PinDiagnostic.event(PinDiagnostic.Stage.PROTOCOL,when(code) {
             "incompatible"->PinDiagnostic.Reason.INCOMPATIBLE
             "closed"->PinDiagnostic.Reason.CLOSED
             "network"->PinDiagnostic.Reason.NETWORK
             "release"->PinDiagnostic.Reason.RELEASE_FAILED
+            "input_wait_expired"->PinDiagnostic.Reason.EXPIRED
             else->PinDiagnostic.Reason.PROTOCOL_FAILED
         })
         val pending=childBlocked
         if (pending && code!="expired") controlQuarantined=true
         val service=ServerFailure.entries.firstOrNull{it.localCode==code}
-        close();if(retirement!=null)transportRetired(retirement);failureClassified(if(service?.wakeRecoveryCandidate==true && !trustedServiceFailure)null else service);trustedServiceFailure=false; if (pending) managed(ManagementState.Phase.DEAD); status(code)
+        close();if(incomplete!=null && !quarantined)inputWaitRetired(incomplete);if(retirement!=null)transportRetired(retirement);failureClassified(if(service?.wakeRecoveryCandidate==true && !trustedServiceFailure)null else service);trustedServiceFailure=false; if (pending) managed(ManagementState.Phase.DEAD); status(code)
         if (!deliveringSafety) failed()
+    }
+    private fun retireTransport():Boolean {
+        val old=socket;socket=null
+        val closer=closeTransport;closeTransport={}
+        var quiet=true
+        for(action in listOf<()->Unit>({old?.cancel()},closer,{http.connectionPool.evictAll()},{http.dispatcher.cancelAll()})) {
+            try{action()}catch(_:Exception){quiet=false}
+        }
+        if(!quiet)controlQuarantined=true
+        return quiet
     }
     fun close() {
         PinDiagnostic.runtime(PinDiagnostic.RuntimeEvent(PinDiagnostic.RuntimeStage.CLIENT_CLOSE_BEGIN,diagnosticScope))
         phases?.clear()
         managementState.close(); entryGate.clear(); childVolume.clear(); childBlocked=true; managementPending=false
         images?.clear()
+        continuation.clear();resumeFrame=null;resumeAuthority=null;resumeScope=null;continuedDeadline=null
+        connectAddress=null;connectCredential=null;lastEndpointScope=null;waitRetirement=null;inboundInputScope=null
         transportRetirement=null
         active = false; isAwake = false; outputBusy = false; helpScope.clear(); serverScope=null
         player.stop(); ackIdentity = null; hideImage()
         handler.removeCallbacks(pump); handler.removeCallbacks(heartbeat)
-        val old = socket; socket = null
-        old?.cancel()
-        closeTransport(); http.connectionPool.evictAll(); http.dispatcher.cancelAll()
+        retireTransport()
         PinDiagnostic.runtime(PinDiagnostic.RuntimeEvent(PinDiagnostic.RuntimeStage.CLIENT_CLOSE_END,diagnosticScope))
     }
 }
+
+/** A fresh SSH/socket-factory instance for one resumed authenticated transport. */
+internal class VoiceTransport(val http:OkHttpClient,val close:()->Unit)

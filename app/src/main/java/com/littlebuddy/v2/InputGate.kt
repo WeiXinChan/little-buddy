@@ -9,6 +9,13 @@ internal data class Waits(val complete: Long = 1000, val incomplete: Long = 2500
     }
 }
 internal enum class Completion { COMPLETE, INCOMPLETE, THINKING }
+internal class InputResponseExpired(val revision:Long,val deadline:Long,val lastSpeech:Long,val lastDecision:Completion?,val probing:Boolean):IllegalStateException("first response expired")
+internal class InputWaitRetirement private constructor(val revision:Long) {
+    companion object {
+        fun admit(error:InputResponseExpired,currentRevision:Long,authenticated:Boolean,allowed:Boolean,currentOutput:Boolean):InputWaitRetirement? =
+            if(error.revision==currentRevision && error.lastDecision==Completion.INCOMPLETE && authenticated && allowed && !currentOutput)InputWaitRetirement(currentRevision) else null
+    }
+}
 
 /** Production endpoint owner. Silence only requests a semantic probe, never seals
  * an incomplete/thinking expression. Every continuation invalidates old decisions.
@@ -24,16 +31,16 @@ internal class InputGate(private val waits: Waits, private val now: () -> Long,
     val awaitingResponse:Boolean get()=awake && responsePending
     private var inputPending = false // Distinguish a captured expression from a wake-solo response.
     fun checkResponseDeadline() {
-        if (responsePending && thinkingAt == null) check(now() < responseDeadline) { "first response expired" }
+        if (responsePending && thinkingAt == null && now()>=responseDeadline)throw InputResponseExpired(revision,responseDeadline,lastSpeech,lastDecision,probing)
     }
-    fun noResponseExpected() { responsePending = false; inputPending = false }
-    fun effectivePlayed() { responsePending = false; inputPending = false }
+    fun noResponseExpected() { responsePending = false; inputPending = false;lastDecision=null }
+    fun effectivePlayed() { responsePending = false; inputPending = false;lastDecision=null }
     var revision = 0L; private set
     var awake = false; private set
     fun managementWaiting(version: Long) {
         require(version >= revision)
         revision = version; awake = false; hasInput = false; speaking = false; probing = false
-        completion = null; responsePending = false; inputPending = false; thinkingAt = null; prompted = false; soloSent = false
+        completion = null;lastDecision=null;probeCount=0; responsePending = false; inputPending = false; thinkingAt = null; prompted = false; soloSent = false
     }
     private var lastSpeech = 0L
     val capturedLastSpeechBootMs:Long get()=lastSpeech // Read-only: original capture boundary, never a phase timestamp.
@@ -43,6 +50,8 @@ internal class InputGate(private val waits: Waits, private val now: () -> Long,
     private var hasInput = false
     private var probing = false
     private var completion: Completion? = null
+    var lastDecision:Completion?=null;private set
+    var probeCount=0;private set
     val endpointCompletion:Completion? get()=completion
     private var decisionAt = 0L
     private var prompted = false
@@ -52,7 +61,7 @@ internal class InputGate(private val waits: Waits, private val now: () -> Long,
         if (awake) return
         awake = true; wakeAt = observedAt; lastInteraction = now()
         hasInput = false; speaking = false; soloSent = false; prompted = false
-        completion = null; probing = false
+        completion = null;lastDecision=null;probeCount=0; probing = false
         responsePending = false; inputPending = false; thinkingAt = null; excludedThinkingMs = 0
     }
     fun speech(observedAt: Long = now()) {
@@ -60,7 +69,7 @@ internal class InputGate(private val waits: Waits, private val now: () -> Long,
         require(observedAt <= now() && observedAt >= 0) { "future capture boundary" }
         if (!speaking) {
             revision++; advance(revision)
-            completion = null; probing = false; prompted = false
+            completion = null;lastDecision=null;probeCount=0; probing = false; prompted = false
         }
         soloSent = true
         hasInput = true; speaking = true; lastSpeech = maxOf(lastSpeech, observedAt); lastInteraction = now()
@@ -77,7 +86,7 @@ internal class InputGate(private val waits: Waits, private val now: () -> Long,
             val excluded = now() - start
             excludedThinkingMs += excluded; responseDeadline += excluded; thinkingAt = null
         }
-        probing = false; completion = value; decisionAt = now()
+        probing = false; completion = value;lastDecision=value; decisionAt = now()
         return true
     }
     /** Terminal non-response for this captured expression, NOT noise or effective playback.
@@ -85,7 +94,7 @@ internal class InputGate(private val waits: Waits, private val now: () -> Long,
     fun unrecognized(version: Long): Boolean {
         if (!awake || version != revision || speaking || !inputPending || !responsePending) return false
         checkResponseDeadline()
-        hasInput=false; probing=false; completion=null; responsePending=false; inputPending=false
+        hasInput=false; probing=false; completion=null;lastDecision=null; responsePending=false; inputPending=false
         thinkingAt=null; prompted=false; soloSent=true
         return true
     }
@@ -97,14 +106,14 @@ internal class InputGate(private val waits: Waits, private val now: () -> Long,
         if (!hasInput && !soloSent && time - wakeAt >= waits.solo) { soloSent = true; responsePending = true; responseDeadline = wakeAt + 15000; checkResponseDeadline(); solo() }
         if (hasInput && !speaking) {
             if (completion == null && !probing && time - lastSpeech >= waits.probe) {
-                probing = true; probe(revision)
+                probing = true;probeCount++; probe(revision)
             }
             when (completion) {
                 Completion.COMPLETE -> if (time - lastSpeech >= waits.complete) {
                     hasInput = false; completion = null; seal(revision)
                 }
                 Completion.INCOMPLETE -> if (time - maxOf(lastSpeech, decisionAt) >= waits.incomplete) {
-                    completion = null; probing = true; probe(revision) // Re-evaluate; never force reply.
+                    completion = null; probing = true;probeCount++; probe(revision) // Re-evaluate; never force reply.
                 }
                 Completion.THINKING -> if (time - maxOf(lastSpeech, decisionAt) >= waits.thinking && !prompted) {
                     prompted = true; askOnce() // At most one contextual invitation; no forced seal.

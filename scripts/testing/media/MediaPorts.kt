@@ -18,7 +18,7 @@ class AudioTrack:AudioRouting {
         fun setTransferMode(n:Int)=this;fun setBufferSizeInBytes(n:Int)=this;fun build()=AudioTrack()}
     init {instances.add(this)}
     var state=STATE_INITIALIZED;var playState=PLAYSTATE_STOPPED
-    var playbackHeadPosition=0;var playbackParams=PlaybackParams();override val routedDevice=AudioDeviceInfo()
+    var underrunCount=0;var playbackHeadPosition=0;var playbackParams=PlaybackParams();override val routedDevice=AudioDeviceInfo()
     var volume=1f;var plays=0;var volumeCalls=0
     fun setVolume(n:Float):Int {volume=n;volumeCalls++;return SUCCESS}
     val bufferSizeInFrames=2400

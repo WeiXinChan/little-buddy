@@ -16,11 +16,14 @@ internal object PinDiagnostic {
     data class Scope(val activity:Long=0,val transport:Long=0,val capture:Long=0)
     enum class RuntimeStage { ACTIVITY_CREATE, ACTIVITY_RESUME, ACTIVITY_PAUSE, ACTIVITY_FOCUS_GAIN, ACTIVITY_FOCUS_LOSS, ACTIVITY_NEW_INTENT,
         EXPIRY_CAPTURE_RETRY, RECOVERY_LOCAL, RECOVERY_CONNECT, RECOVERY_BIND, RECOVERY_IMPORTED, RECOVERY_HOLD, SERVICE_CUE_BEGIN, SERVICE_CUE_HEAD, SERVICE_CUE_END, SERVICE_CUE_CANCEL,
-        CAPTURE_BUFFER, CAPTURE_OPERATION, WAKE_ACCEPTED, SESSION_END, CLIENT_FAIL, CLIENT_CLOSE_BEGIN, CLIENT_CLOSE_END, TRANSPORT_RETIRE, CAPTURE_START, CAPTURE_CANCEL,
+        INPUT_PROBE, ENDPOINT_DECISION, INPUT_DEADLINE, INPUT_WAIT_EXPIRED, RESUME_OFFER, RESUME_BEGIN, RESUME_ACCEPTED, RESUME_REJECTED, CAPTURE_BUFFER, CAPTURE_OPERATION, WAKE_ACCEPTED, SESSION_END, CLIENT_FAIL, CLIENT_CLOSE_BEGIN, CLIENT_CLOSE_END, TRANSPORT_RETIRE, CAPTURE_START, CAPTURE_CANCEL,
         CAPTURE_STOP_BEGIN, CAPTURE_STOP_END, CAPTURE_FAILURE, CAPTURE_RELEASE, WORKER_JOINED, FAILURE_UI_APPLY, FAILURE_UI_RETIRED }
+    enum class InputExpiryOrigin { NONE, PUMP, ENDPOINT, DECISION }
+    enum class InputDecision { NONE, COMPLETE, INCOMPLETE, THINKING }
+    enum class ResumePhase { NONE, PROBE, BOUND }
     enum class PumpStep { NONE, COMPATIBILITY, MANAGEMENT_DEADLINE, INPUT_RESPONSE_DEADLINE, PLAYER_TICK, ENDPOINT_TICK }
     enum class CaptureOperation { NONE, NATIVE_READ, TIMESTAMP, KWS, KWS_REARM, MODEL_INIT, CLEANUP, NATIVE_START }
-    enum class FailSource { NONE, RECEIVE_PROTOCOL, PLAYBACK_PUMP, ROUTE, BACKPRESSURE, LIFECYCLE, MANAGEMENT, EXPIRED, INCOMPATIBLE, NETWORK, CLOSED, RELEASE, SERVER_TIMEOUT, SERVER_QUOTA, SERVER_VOICE, SERVER_SAFETY, SERVER_AUTH, SERVER_UNAVAILABLE, SERVER_UNKNOWN, OTHER }
+    enum class FailSource { NONE, RECEIVE_PROTOCOL, PLAYBACK_PUMP, ROUTE, BACKPRESSURE, LIFECYCLE, MANAGEMENT, EXPIRED, INCOMPATIBLE, NETWORK, CLOSED, RELEASE, SERVER_TIMEOUT, SERVER_QUOTA, SERVER_VOICE, SERVER_SAFETY, SERVER_AUTH, SERVER_UNAVAILABLE, SERVER_UNKNOWN, INPUT_WAIT, OTHER }
     enum class WireKind { NONE, UNPARSED, SCOPE, OPEN, BOUND, AUDIO, DECISION, REVOKE, IMAGE, MANAGEMENT, FAILURE, SESSION_END, OTHER }
     enum class WirePoint { NONE, ENVELOPE, JSON_PARSE, DISPATCH, SCOPE_BIND, PLAYER_BIND, AUDIO_VALIDATE, AUDIO_ENQUEUE, UNKNOWN_EVENT }
     data class RuntimeEvent(val stage:RuntimeStage,val scope:Scope,val source:FailSource=FailSource.NONE,
@@ -32,6 +35,8 @@ internal object PinDiagnostic {
         val requestedNativeFrames:Int=0,val actualNativeFrames:Int=0,val creditedNativeFrames:Int=0,
         val recoveryEligible:Boolean=false,val captureStage:Stage=Stage.CAPTURE_NATIVE,val capturePredicate:CapturePredicate=CapturePredicate.NONE,val clockReason:CaptureClockReason?=null,
         val uploadSamples:Int=0,val nativeReturnedSamples:Long=0,val nativeReadCalls:Long=0,
+        val inputExpiryOrigin:InputExpiryOrigin=InputExpiryOrigin.NONE,val inputDecision:InputDecision=InputDecision.NONE,val inputProbeCount:Int=0,val inputDeadlineBootMs:Long=-1,val inputLastSpeechBootMs:Long=-1,val inputRevision:Long=-1,
+        val resumePhase:ResumePhase=ResumePhase.NONE,val resumeDeadlineBootMs:Long=-1,val resumeHead:Long=-1,val resumeEpoch:Long=-1,val resumeRevision:Long=-1,
         val inputSerial:Long=0,val sealedSerial:Long=0,val readStep:CaptureReadStep=CaptureReadStep.NONE)
     private val activitySequence=java.util.concurrent.atomic.AtomicLong()
     fun nextActivity()=activitySequence.incrementAndGet()
@@ -43,7 +48,7 @@ internal object PinDiagnostic {
         "server_voice"->FailSource.SERVER_VOICE; "server_safety"->FailSource.SERVER_SAFETY
         "server_auth"->FailSource.SERVER_AUTH; "server_unavailable"->FailSource.SERVER_UNAVAILABLE
         "server_unknown"->FailSource.SERVER_UNKNOWN
-        "protocol"->FailSource.RECEIVE_PROTOCOL; "playback"->FailSource.PLAYBACK_PUMP
+        "input_wait_expired"->FailSource.INPUT_WAIT; "protocol"->FailSource.RECEIVE_PROTOCOL; "playback"->FailSource.PLAYBACK_PUMP
         "route"->FailSource.ROUTE; "backpressure"->FailSource.BACKPRESSURE; "lifecycle"->FailSource.LIFECYCLE
         "management"->FailSource.MANAGEMENT; "expired"->FailSource.EXPIRED; "incompatible"->FailSource.INCOMPATIBLE
         "network"->FailSource.NETWORK; "closed"->FailSource.CLOSED; "release"->FailSource.RELEASE

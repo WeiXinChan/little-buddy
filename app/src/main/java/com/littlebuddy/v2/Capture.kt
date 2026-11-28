@@ -31,7 +31,7 @@ internal class Capture(private val assets: AssetManager, private val owner: Hand
     private val stopRequested=AtomicBoolean(false)
     private val uploads=CaptureUploads({owner.post(it)},android.os.SystemClock::elapsedRealtime,
         { !cancelled.get() && allowed() },{data,speech,at->client.frame(data,speech,at)},
-        {requestCancel();owner.post{failed()}})
+        {terminalFailureObserved=true;requestCancel();owner.post{failed()}})
     @Volatile private var startupHandle:CaptureBootstrap?=null
     @Volatile private var operation=PinDiagnostic.CaptureOperation.NONE
     private var lastOperation=PinDiagnostic.CaptureOperation.NONE
@@ -41,6 +41,7 @@ internal class Capture(private val assets: AssetManager, private val owner: Hand
     @Volatile private var thread: Thread? = null
     @Volatile private var stopThread:Thread?=null
     @Volatile var nativeProof = RecorderProof(); private set
+    @Volatile var terminalFailureObserved=false;private set
     @Volatile var lastClockFailure:CaptureClockFailure?=null;private set
     @Volatile var quarantined = false; private set
     private fun diagnostic(stage:PinDiagnostic.RuntimeStage,joined:Boolean=workerJoined) {
@@ -300,6 +301,7 @@ internal class Capture(private val assets: AssetManager, private val owner: Hand
                 captureCheck(uploadSamples < 300000,CapturePredicate.INPUT_CAPACITY)
             }
         } catch (error: Exception) {
+            if(!cancelled.get() && runCatching{allowed()}.getOrDefault(false))terminalFailureObserved=true
             if(error is CaptureClockFailure){
                 val failure=CaptureClockFailure(error.reason,error.evidence,error.longWitness,context())
                 lastClockFailure=failure;CaptureClockDiagnostic.emit(failure)

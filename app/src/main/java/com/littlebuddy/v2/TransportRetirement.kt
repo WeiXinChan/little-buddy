@@ -13,14 +13,17 @@ internal class TransportRetirement private constructor(private val owner:Any) {
                   error:Throwable?=null,httpResponse:Boolean=false):TransportRetirement? {
             if(owner!==current || !ready || !allowed || httpResponse)return null
             if(error==null)return if(closeCode==1001 || closeCode==1012)TransportRetirement(owner) else null
-            if(error !is IOException)return null
+            return if(transientIo(error))TransportRetirement(owner) else null
+        }
+        fun transientIo(error:Throwable):Boolean {
+            if(error !is IOException)return false
             var cause:Throwable?=error
             repeat(8){
-                val observed=cause ?: return TransportRetirement(owner)
-                if(observed is SSLException || observed is ProtocolException || observed is UnknownServiceException || observed is SecurityException)return null
+                val observed=cause ?: return true
+                if(observed is SSLException || observed is ProtocolException || observed is UnknownServiceException || observed is SecurityException)return false
                 cause=observed.cause
             }
-            return null // Cyclic or unusually deep cause chains have no recovery authority.
+            return false // Cyclic or unusually deep chains never lend recovery authority.
         }
     }
 }

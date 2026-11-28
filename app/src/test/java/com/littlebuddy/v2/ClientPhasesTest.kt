@@ -47,7 +47,7 @@ class ClientPhasesTest {
     @Test fun closedNumericVocabularyAndClockNamesAreUnambiguous(){
         enable();phases.event(ClientPhase.PROBE_SENT,1,2,4000,wireSeq=7,receivedBoot=4800)
         val fields=seen.single().format(9999).split(' ').associate{val p=it.split('=',limit=2);p[0] to p[1]}
-        assertEquals(setOf("mono_ms","stage","phase","phase_boot_ms","captured_last_speech_boot_ms","received_boot_ms","activity","transport","capture","epoch","revision","wire_revision","wire_seq","stream","accepted","duration_ns","min_buffer_bytes","configured_buffer_bytes","actual_buffer_frames","start_threshold_frames"),fields.keys)
+        assertEquals(setOf("mono_ms","stage","phase","phase_boot_ms","captured_last_speech_boot_ms","received_boot_ms","activity","transport","capture","epoch","revision","wire_revision","wire_seq","stream","accepted","duration_ns","min_buffer_bytes","configured_buffer_bytes","actual_buffer_frames","start_threshold_frames","native_track","start_underruns","after_play_underruns","end_underruns","release_underruns","content_underruns","content_boot_ms","content_head","written_frames","played_frames","head_before_release","end_reason","snapshot_valid"),fields.keys)
         assertTrue(fields.values.all{it.matches(Regex("[A-Z_]+|true|false|-?[0-9]+"))})
         assertEquals("9999",fields["mono_ms"]);assertEquals("5000",fields["phase_boot_ms"])
     }

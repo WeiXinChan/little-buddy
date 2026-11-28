@@ -97,7 +97,12 @@ class V2VoiceActivity : Activity() {
                 if(pcm==null){recoveryFailed();return@post}
                 try {
                     val player=Playback({outputSlot.acquire(OutputSlot.Purpose.SERVICE_CUE,
-                        {route->AndroidTrack(owner,execution,routeLost=route)},
+                        {route->
+                            val scope=diagnosticScope();val phase=com.littlebuddy.v2.ClientPhases(scope,android.os.SystemClock::elapsedRealtime)
+                            AndroidTrack(owner,execution,phase=if(!com.littlebuddy.v2.ClientPhasePort.enabled())null else {metric->
+                                phase.trackOwned(com.littlebuddy.v2.ClientPhases.Key(-1,-1,-1),metric,-1)
+                            },routeLost=route)
+                        },
                         {if(recoveryCurrent(ticket))recoveryFailed()})},android.os.SystemClock::elapsedRealtime){error("local cue cannot ACK")}
                     recoveryCue=player
                     player.clarify(ticket.generation,pcm,
@@ -402,17 +407,23 @@ class V2VoiceActivity : Activity() {
             if ((if(recoveryGrant==null)!retryGate.automaticAllowed else !recoveryCurrent(recoveryGrant)) || ticket != transportRevision || !foreground || !focused || voice != null || (capture != null && recoveryGrant==null) || releaseState == "quarantined") return@post
             PinDiagnostic.beginRuntime()
             releaseState = "active"; budget = PlaybackBudget(android.os.SystemClock::elapsedRealtime, settings.durationSeconds)
-            val ssh=try { sshUser?.let { com.littlebuddy.v2.transport.V2Ssh(
-                com.littlebuddy.v2.transport.V2SshProfile.load(this@V2VoiceActivity,it)) } }
-                catch (error: Exception) { PinDiagnostic.runtimeError(PinDiagnostic.Stage.SSH,error); runOnUiThread { if(ticket==transportRevision) showTechnicalFailure(PinDiagnostic.Reason.SSH_ERROR) }; return@post }
-            val http=try { val base=okhttp3.OkHttpClient.Builder().proxy(java.net.Proxy.NO_PROXY)
-                .followRedirects(false).followSslRedirects(false).retryOnConnectionFailure(false).build()
-                ssh?.client(base) ?: base }
-                catch (error: Exception) { PinDiagnostic.runtimeError(PinDiagnostic.Stage.WSS,error); ssh?.close(); runOnUiThread { if(ticket==transportRevision) showTechnicalFailure(PinDiagnostic.Reason.OTHER_ERROR) }; return@post }
+            val profile=try {sshUser?.let{com.littlebuddy.v2.transport.V2SshProfile.load(this@V2VoiceActivity,it)}}
+                catch(error:Exception){PinDiagnostic.runtimeError(PinDiagnostic.Stage.SSH,error);runOnUiThread{if(ticket==transportRevision)showTechnicalFailure(PinDiagnostic.Reason.SSH_ERROR)};return@post}
+            fun newTransport():com.littlebuddy.v2.VoiceTransport {
+                val ssh=profile?.let{com.littlebuddy.v2.transport.V2Ssh(it)}
+                try {
+                    val base=okhttp3.OkHttpClient.Builder().proxy(java.net.Proxy.NO_PROXY)
+                        .followRedirects(false).followSslRedirects(false).retryOnConnectionFailure(false).build()
+                    return com.littlebuddy.v2.VoiceTransport(ssh?.client(base) ?: base,{ssh?.close()})
+                } catch(error:Exception){ssh?.close();throw error}
+            }
+            val initial=try{newTransport()}
+                catch(error:Exception){PinDiagnostic.runtimeError(PinDiagnostic.Stage.WSS,error);runOnUiThread{if(ticket==transportRevision)showTechnicalFailure(PinDiagnostic.Reason.OTHER_ERROR)};return@post}
             var lastLog: com.littlebuddy.v2.feedback.LogStage?=null
             var lastFailure=PinDiagnostic.Reason.OTHER_ERROR
             var serverFailure:ServerFailure?=null
             var transportRetired=false
+            var inputWaitRetired=false
             val client = VoiceClient(owner, statusCallback@ { status ->
                 if(ticket!=transportRevision || !foreground || !focused)return@statusCallback
                 lastFailure=when(status) {
@@ -423,7 +434,7 @@ class V2VoiceActivity : Activity() {
                     "release" -> PinDiagnostic.Reason.RELEASE_FAILED
                     else -> PinDiagnostic.Reason.OTHER_ERROR
                 }
-                publishEyes(ticket){state,key->state.status(key,status)}
+                publishEyes(ticket){state,key->state.status(key,if(status=="input_wait_expired")"wake" else status)}
                 val stage=when(status) { "compatibility","wake"->com.littlebuddy.v2.feedback.LogStage.CONNECT
                     "listening"->com.littlebuddy.v2.feedback.LogStage.RECOGNIZE;else->null }
                 if(stage!=null && stage!=lastLog) { lastLog=stage;com.littlebuddy.v2.feedback.AndroidFeedbackRuntime.record(this@V2VoiceActivity,stage) }
@@ -434,7 +445,10 @@ class V2VoiceActivity : Activity() {
                     else -> "连接暂不可用。"
                 }
                 if (status == "listening" && voice?.isAwake == true) budget?.begin()
-            }, { images?.inputChanged() }, { _, _ -> error("unsupported visual effect") }, { runOnUiThread { if (ticket == transportRevision) showTechnicalFailure(lastFailure,(recoveryGrant==null || !recovery.hasEpisode()) && (serverFailure?.wakeRecoveryCandidate==true || transportRetired)) } },
+            }, { images?.inputChanged() }, { _, _ -> error("unsupported visual effect") }, { runOnUiThread { if (ticket == transportRevision) {
+                if(inputWaitRetired)retireIncompleteWait()
+                else showTechnicalFailure(lastFailure,(recoveryGrant==null || !recovery.hasEpisode()) && (serverFailure?.wakeRecoveryCandidate==true || transportRetired))
+            } } },
                 playbackSettings = settings,
                 localHelp = { runOnUiThread { if (ticket == transportRevision) showLocalHelp() } },
                 management = { entry -> runOnUiThread { if (ticket == transportRevision) requestParentManagement(entry) } },
@@ -449,8 +463,8 @@ class V2VoiceActivity : Activity() {
                             eyes(); resumeConfigured() } }
                 } } }, requiredContract=ReleaseCompatibility.CONTRACT,
                 clarification={com.littlebuddy.v2.ClarificationAsset.load(assets,it)},
-                outputSlot=outputSlot,captureImport=recoveryGrant!=null,failureClassified={serverFailure=it},transportRetired={transportRetired=true},
-                http=http, closeTransport={ ssh?.close() }, diagnosticScope=diagnosticScope(ticket,0), actualOutput={playing->
+                outputSlot=outputSlot,captureImport=recoveryGrant!=null,failureClassified={serverFailure=it},transportRetired={transportRetired=true},inputWaitRetired={inputWaitRetired=true},
+                http=initial.http, closeTransport=initial.close, freshTransport={newTransport()}, diagnosticScope=diagnosticScope(ticket,0), actualOutput={playing->
                     if(playing && foreground && focused && ticket==transportRevision && lastLog!=com.littlebuddy.v2.feedback.LogStage.PLAY) {
                         lastLog=com.littlebuddy.v2.feedback.LogStage.PLAY
                         com.littlebuddy.v2.feedback.AndroidFeedbackRuntime.record(this@V2VoiceActivity,com.littlebuddy.v2.feedback.LogStage.PLAY)
@@ -551,6 +565,20 @@ class V2VoiceActivity : Activity() {
         runOnUiThread { done(quiet) }
     } }
     private fun stopVoice() = releaseAudio()
+    /** Expected terminal of one incomplete expression, not a technical FAULT or an effective response. */
+    private fun retireIncompleteWait() {
+        val previous=capture
+        if(previous?.terminalFailureObserved==true || previous?.quarantined==true || voice?.quarantined==true || outputSlot.quarantined){showTechnicalFailure(PinDiagnostic.Reason.CAPTURE_FAILED);return}
+        retryGate.technicalFailure();recovery.begin()
+        connectionNotice="这次等待已结束，可以再叫瓦力继续。"
+        helpVisible=false;help?.stop();++managementRevision
+        releaseAudio {quiet->
+            if(!quiet){showTechnicalFailure(PinDiagnostic.Reason.RELEASE_FAILED);return@releaseAudio}
+            if(previous?.terminalFailureObserved==true){showTechnicalFailure(PinDiagnostic.Reason.CAPTURE_FAILED);return@releaseAudio}
+            if(recovery.hasEpisode() && recoveryAllowed())resumeLocalRecovery()
+            else if(foreground && focused && !managementVisible && !managementRequested)eyes()
+        }
+    }
     private fun showTechnicalFailure(reason: PinDiagnostic.Reason,recoverable:Boolean=false) {
         val first=retryGate.technicalFailure()
         if(recoverable)recovery.begin() else recovery.block()
