@@ -138,6 +138,9 @@ reset_app() {
 report ''
 report '| Scenario | Test | Started | Pass | Fail | Skip | Raw events | Time | Result |'
 report '| --- | --- | ---: | ---: | ---: | ---: | ---: | --- | --- |'
+run_test com.littlebuddy.v2.feedback.FeedbackKeystoreProbeTest \
+    firstEmptyCoreAndExistingRecordUseRandomizedKeystoreIvWithoutScreenCredential \
+    feedback-keystore -e feedbackKeystoreProbe true || failures=1
 run_test "$smoke_class" "$smoke_case" smoke || failures=1
 
 transport_healthy=1
@@ -295,7 +298,7 @@ stop_fixture || failures=1
 
 report ''
 report "- Game scenarios: $game_passed/8 verified, $game_started/8 instrumentation invocations"
-expected_device_cases=36
+expected_device_cases=37
 read -r started passed failed skipped < <(
     awk -F'|' '$4 ~ /^[[:space:]]*[0-9]+\/[0-9]+[[:space:]]*$/ {
         split($4, count, "/")
