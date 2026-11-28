@@ -123,10 +123,20 @@ class FailureTLS(unittest.IsolatedAsyncioTestCase):
                 # Model fixture intentionally drops source fields: force contract failure directly.
                 async def invalid_facts(text):raise mark_contract(ModelError('PRIVATE'),'fact_source_mismatch')
                 t.providers.facts=invalid_facts
+            elif injection in ('plan_quota','review_quota'):
+                from backend.v2.voice import VoiceFault
+                complete=t.model.complete
+                async def reject(instruction,data,*,schema=None):
+                    if ('审核下一个' in instruction if injection=='review_quota' else 'action' in schema.get('properties',{})):
+                        raise VoiceFault('quota')
+                    return await complete(instruction,data,schema=schema)
+                t.model.complete=reject
             elif injection=='review':t.model.allowed=False
-            elif injection=='tts':
+            elif injection in ('tts','tts_quota'):
                 @asynccontextmanager
                 async def broken(*args):
+                    from backend.dashscope import SpeechTaskError
+                    if injection=='tts_quota':raise SpeechTaskError('AllocationQuota.FreeTierOnly')
                     raise RuntimeError('PRIVATE_TTS');yield
                 t.speech.synthesize=broken
             from copy import deepcopy
@@ -148,8 +158,11 @@ class FailureTLS(unittest.IsolatedAsyncioTestCase):
                 self.assertFalse(t.peer.session.pending)
                 # The fixture repeats the legacy numeric DTO despite the inline repair schema.
                 expected={'plan':('plan','ModelError','plan_structure'),'facts':('facts','ModelError','fact_source_mismatch'),
-                          'review':('safety','SafetyFault','unknown'),'tts':('synthesis','RuntimeError','unknown')}
+                          'plan_quota':('plan','VoiceFault','unknown'),'review_quota':('safety','SafetyFault','unknown'),
+                          'review':('safety','SafetyFault','unknown'),'tts':('synthesis','RuntimeError','unknown'),'tts_quota':('synthesis','SpeechTaskError','unknown')}
                 self.assertEqual(tuple(rows[0][k] for k in ('stage','kind','contract')),expected[injection])
+                if injection in ('tts_quota','plan_quota'):self.assertEqual(failure['code'],'quota')
+                if injection=='review_quota':self.assertEqual(failure['code'],'safety')
                 self.assertNotIn('stage',failure);self.assertNotIn('contract',failure)
                 if sink is not None:self.assertTrue(window.disabled)
                 return rows[0]
@@ -160,7 +173,7 @@ class FailureTLS(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(t.peer.quarantined)
             self.assertFalse(any(not task.done() for task in t.peer.retired_tasks))
     async def test_intro_full_ack_then_same_text_continuation_failures(self):
-        for stage in ('plan','facts','review','tts'):
+        for stage in ('plan','facts','review','tts','tts_quota','plan_quota','review_quota'):
             with self.subTest(stage=stage):await self.scenario(stage)
     async def test_successful_reply_emits_no_failure_record(self):
         # Success has no failure record; throwing observer on a failure is checked
@@ -170,3 +183,29 @@ class FailureTLS(unittest.IsolatedAsyncioTestCase):
     async def test_throwing_observer_preserves_failure_wire_and_cleanup(self):
         def broken(row):raise RuntimeError('PRIVATE')
         await self.scenario('plan',broken)
+
+    async def test_same_rabbit_probe_distinguishes_asr_and_endpoint_quota(self):
+        from backend.dashscope import SpeechTaskError
+        from backend.v2.voice import VoiceFault
+        for stage in ('asr','endpoint'):
+            t=protocol.ResolutionTLS('test_solo_full_reply_then_next_probe_and_turn_are_not_stale')
+            await t.asyncSetUp()
+            try:
+                rows=[];FailureWindow(rows.append).attach(t.peer)
+                t.speech.text='兔子'
+                if stage=='asr':
+                    @asynccontextmanager
+                    async def exhausted(rate):
+                        raise SpeechTaskError('AllocationQuota.FreeTierOnly')
+                        yield
+                    t.speech.recognize=exhausted
+                else:
+                    async def exhausted_endpoint(text,context):
+                        self.assertEqual(text,'兔子')
+                        raise VoiceFault('quota')
+                    t.providers.endpoint=exhausted_endpoint
+                await t.probe(1,110)
+                event=await t.until('failure')
+                self.assertEqual(event['code'],'quota')
+                self.assertEqual([row['stage'] for row in rows],[stage])
+            finally:await t.asyncTearDown()
