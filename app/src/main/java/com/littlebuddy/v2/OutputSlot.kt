@@ -34,6 +34,7 @@ internal class OutputSlot {
         override fun pause()=cleanup{it.pause()}
         override fun flush()=cleanup{it.flush()}
         override fun stop()=cleanup{it.stop();stopped=true}
+        override fun supply(point:SupplyPoint,written:Long,queueEnd:Long,base:Long,suspended:Boolean){if(!released && current===this)try{native?.supply(point,written,queueEnd,base,suspended)}catch(_:Throwable){}}
         override fun contentEnded(){if(!released && current===this)try{native?.contentEnded()}catch(_:Throwable){}}
         override fun ending(reason:TrackEndReason){if(!released && current===this)try{native?.ending(reason)}catch(_:Throwable){}}
         override fun release(){
