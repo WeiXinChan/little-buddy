@@ -8,7 +8,7 @@ import unittest
 import httpx
 from backend.dashscope import DashScope
 from backend.v2.companion import UnifiedProviders,DashScopeModel,ModelError
-from backend.v2.models import TEXT_MODEL,TEXT_MODELS,IMAGE_REVIEW_MODEL,model_policy
+from backend.v2.models import TEXT_MODEL,HTTP_TEXT_MODELS,IMAGE_REVIEW_MODEL,model_policy
 from backend.v2.runtime import settings,providers,manifest
 from backend.v2.preflight import prepare
 from backend.v2.files import ConfigurationError
@@ -83,7 +83,7 @@ class Flash(unittest.IsolatedAsyncioTestCase):
         calls=[]
         async def response(request):calls.append(json.loads(request.content));return httpx.Response(200,json={'choices':[{'finish_reason':'stop','message':{'content':'{}'}}]})
         async with httpx.AsyncClient(transport=httpx.MockTransport(response)) as http:
-            for candidate in sorted(TEXT_MODELS):await self.model(http,candidate).complete('synthetic',{},schema={'type':'object'})
+            for candidate in sorted(HTTP_TEXT_MODELS):await self.model(http,candidate).complete('synthetic',{},schema={'type':'object'})
         for request in calls:
             self.assertEqual(request['response_format']['type'],'json_schema' if request['model']=='qwen4-max' else 'json_object')
         invalid=fixtures.Probe().providers();invalid.model.model='qwen3-omni-flash'
@@ -103,7 +103,7 @@ class Flash(unittest.IsolatedAsyncioTestCase):
     async def test_preflight_accepts_explicit_candidates_rejects_omni_and_identity_is_honest(self):
         with tempfile.TemporaryDirectory() as directory:
             fixture=Fixture(Path(directory));original=(fixture.path/'service.env').read_text()
-            for candidate in sorted(TEXT_MODELS):
+            for candidate in sorted(HTTP_TEXT_MODELS):
                 fixture.write('service.env',original.replace('qwen4-max',candidate))
                 prepared=prepare(fixture.args)
                 self.assertEqual(prepared.report['models']['llm'],candidate)
