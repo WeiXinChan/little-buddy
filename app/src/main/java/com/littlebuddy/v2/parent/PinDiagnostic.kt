@@ -8,11 +8,11 @@ import com.littlebuddy.v2.CaptureReadStep
 /** Closed vocabulary only. No authentication data or exception text can enter this port.
  * Disabled by default. The diagnostic adapter must be nonblocking; all failures are isolated. */
 internal object PinDiagnostic {
-    enum class Stage { PROMPT, TAKE, APPROVE, RECEIPT, PAGE, TICK, SAVE, CONSUME, DERIVE, COMMIT, RESULT, RENDER, CONFIG, SOCKET_CREATE, SOCKET_OPTIONS, SOCKET_MAP, SOCKET_CONNECT, TLS, ERROR_CHAIN, ERROR_SITE, SSH, FORWARD, SOCKET, WSS, PROTOCOL, CAPTURE_NATIVE, CAPTURE_MODEL, CAPTURE_STARTUP, CAPTURE_READ, CAPTURE_CLOCK, CAPTURE_QUEUE, CAPTURE_KWS, CAPTURE_CLEANUP, HELP, TECHNICAL }
+    enum class Stage { PROMPT, TAKE, APPROVE, RECEIPT, PAGE, TICK, SAVE, CONSUME, DERIVE, COMMIT, RESULT, RENDER, CONFIG, SOCKET_CREATE, SOCKET_OPTIONS, SOCKET_MAP, SOCKET_CONNECT, TLS, ERROR_CHAIN, ERROR_SITE, SSH, FORWARD, SOCKET, WSS, PROTOCOL, CAPTURE_CONSUMER, CAPTURE_NATIVE, CAPTURE_MODEL, CAPTURE_STARTUP, CAPTURE_READ, CAPTURE_CLOCK, CAPTURE_QUEUE, CAPTURE_KWS, CAPTURE_CLEANUP, HELP, TECHNICAL }
     enum class Reason { BEGIN, SUCCESS, REJECTED, ERROR, MISSING, EXPIRED, NO_FOCUS, CANCEL,
         INVALIDATED, TICK_OWNER_INVALID, SAVE_IN_PROGRESS, EARLY_REJECT, CHALLENGE_REJECT,
         PIN_MISMATCH, STALE_CALLBACK, UNOWNED, LOCKED, AUTHORIZED, COOLDOWN, QUARANTINED,
-        SECURITY_ERROR, IO_ERROR, STATE_ERROR, OTHER_ERROR, TLS_HANDSHAKE, TLS_PEER, SSH_ERROR, TIMEOUT, ARGUMENT_ERROR, CONFIG_LOAD_FAILED, CONFIG_MIGRATION_FAILED, CONFIG_CHILD_MISSING, CONFIG_CONNECTION_MISSING, READY, SAVED_LOCAL, NO_CONFIG, HOLD, PARENT_RETRY, RETURN, NETWORK, CLOSED, PROTOCOL_FAILED, INCOMPATIBLE, CAPTURE_FAILED, RELEASE_FAILED, TLS_ERROR, AUTH_DENIED, HTTP_FAILED, CONNECT_FAILED, DNS_FAILED, SOCKET_ERROR, EOF_ERROR, INTERRUPTED_IO, SITE_MAP, SITE_CONNECT, SITE_OKHTTP_CONNECT, SITE_TLS, SITE_UNKNOWN, SITE_JAVA_SOCKET, SITE_CONSCRYPT, TARGET_UNRESOLVED, TARGET_HOST, TARGET_PORT, FORWARD_UNAVAILABLE }
+        SECURITY_ERROR, IO_ERROR, STATE_ERROR, OTHER_ERROR, TLS_HANDSHAKE, TLS_PEER, SSH_ERROR, TIMEOUT, ARGUMENT_ERROR, CONFIG_LOAD_FAILED, CONFIG_MIGRATION_FAILED, CONFIG_CHILD_MISSING, CONFIG_CONNECTION_MISSING, READY, SAVED_LOCAL, NO_CONFIG, HOLD, PARENT_RETRY, RETURN, NETWORK, CLOSED, PROTOCOL_FAILED, INCOMPATIBLE, CAPTURE_FAILED, RELEASE_FAILED, TLS_ERROR, AUTH_DENIED, HTTP_FAILED, CONNECT_FAILED, DNS_FAILED, SOCKET_ERROR, EOF_ERROR, INTERRUPTED_IO, SITE_MAP, SITE_CONNECT, SITE_OKHTTP_CONNECT, SITE_TLS, SITE_UNKNOWN, SITE_JAVA_SOCKET, SITE_CONSCRYPT, THREAD_INTERRUPTED, ARITHMETIC_ERROR, SITE_CAPTURE, SITE_CAPTURE_LEDGER, SITE_CAPTURE_PREFIX, SITE_CAPTURE_BRIDGE, SITE_CAPTURE_MODEL, SITE_HANDOFF, TARGET_UNRESOLVED, TARGET_HOST, TARGET_PORT, FORWARD_UNAVAILABLE }
     data class Scope(val activity:Long=0,val transport:Long=0,val capture:Long=0)
     enum class RuntimeStage { ACTIVITY_CREATE, ACTIVITY_RESUME, ACTIVITY_PAUSE, ACTIVITY_FOCUS_GAIN, ACTIVITY_FOCUS_LOSS, ACTIVITY_NEW_INTENT,
         EXPIRY_CAPTURE_RETRY, RECOVERY_LOCAL, RECOVERY_CONNECT, RECOVERY_BIND, RECOVERY_IMPORTED, RECOVERY_HOLD, SERVICE_CUE_BEGIN, SERVICE_CUE_HEAD, SERVICE_CUE_END, SERVICE_CUE_CANCEL,
@@ -20,6 +20,9 @@ internal object PinDiagnostic {
         CAPTURE_STOP_BEGIN, CAPTURE_STOP_END, CAPTURE_FAILURE, CAPTURE_RELEASE, WORKER_JOINED, FAILURE_UI_APPLY, FAILURE_UI_RETIRED }
     enum class InputExpiryOrigin { NONE, PUMP, ENDPOINT, DECISION }
     enum class InputDecision { NONE, COMPLETE, INCOMPLETE, THINKING }
+    enum class CapturePortKind { UNKNOWN, DIRECT, RECOVERY }
+    enum class ConsumerState { UNKNOWN, DIRECT, LOCAL, CONNECTING, IMPORTING, LIVE, CANCELLED }
+    enum class ConsumerReason { NONE, CANCELLED, PERMISSION, CLOCK_ORDER, CONNECT_DEADLINE, PCM_AGE, CONSUMER }
     enum class ResumePhase { NONE, PROBE, BOUND }
     enum class PumpStep { NONE, COMPATIBILITY, MANAGEMENT_DEADLINE, INPUT_RESPONSE_DEADLINE, PLAYER_TICK, ENDPOINT_TICK }
     enum class CaptureOperation { NONE, NATIVE_READ, TIMESTAMP, KWS, KWS_REARM, MODEL_INIT, CLEANUP, NATIVE_START }
@@ -37,6 +40,9 @@ internal object PinDiagnostic {
         val uploadSamples:Int=0,val nativeReturnedSamples:Long=0,val nativeReadCalls:Long=0,
         val inputExpiryOrigin:InputExpiryOrigin=InputExpiryOrigin.NONE,val inputDecision:InputDecision=InputDecision.NONE,val inputProbeCount:Int=0,val inputDeadlineBootMs:Long=-1,val inputLastSpeechBootMs:Long=-1,val inputRevision:Long=-1,
         val resumePhase:ResumePhase=ResumePhase.NONE,val resumeDeadlineBootMs:Long=-1,val resumeHead:Long=-1,val resumeEpoch:Long=-1,val resumeRevision:Long=-1,
+        val capturePort:CapturePortKind=CapturePortKind.UNKNOWN,val consumerState:ConsumerState=ConsumerState.UNKNOWN,
+        val consumerReason:ConsumerReason=ConsumerReason.NONE,val errorKind:Reason=Reason.OTHER_ERROR,val errorSite:Reason=Reason.SITE_UNKNOWN,
+        val ledgerReads:Long=-1,val prefixPosition:Long=-1,val lastReadCount:Int=-1,val positiveReads:Long=0,val zeroReads:Long=0,
         val inputSerial:Long=0,val sealedSerial:Long=0,val readStep:CaptureReadStep=CaptureReadStep.NONE)
     private val activitySequence=java.util.concurrent.atomic.AtomicLong()
     fun nextActivity()=activitySequence.incrementAndGet()
@@ -61,6 +67,27 @@ internal object PinDiagnostic {
         "management","management_state"->WireKind.MANAGEMENT;"failure"->WireKind.FAILURE;"session_end"->WireKind.SESSION_END
         else->WireKind.OTHER
     }
+    fun runtimeCategory(error:Throwable)=when(error){
+        is InterruptedException->Reason.THREAD_INTERRUPTED
+        is ArithmeticException->Reason.ARITHMETIC_ERROR
+        is IllegalArgumentException->Reason.ARGUMENT_ERROR
+        is IllegalStateException->Reason.STATE_ERROR
+        is SecurityException,is java.security.GeneralSecurityException->Reason.SECURITY_ERROR
+        is java.io.IOException->Reason.IO_ERROR
+        else->Reason.OTHER_ERROR
+    }
+    fun runtimeSite(error:Throwable):Reason {
+        val name=error.stackTrace.firstOrNull{it.className.startsWith("com.littlebuddy.v2.")}?.className
+        return when(name){
+            "com.littlebuddy.v2.RecoveryHandoff","com.littlebuddy.v2.CaptureConsumerFailure"->Reason.SITE_HANDOFF
+            "com.littlebuddy.v2.NativeReadLedger"->Reason.SITE_CAPTURE_LEDGER
+            "com.littlebuddy.v2.CaptureBootstrap"->Reason.SITE_CAPTURE_PREFIX
+            "com.littlebuddy.v2.CaptureClockBridge"->Reason.SITE_CAPTURE_BRIDGE
+            "com.littlebuddy.v2.CaptureClockEnvelope"->Reason.SITE_CAPTURE_MODEL
+            "com.littlebuddy.v2.Capture"->Reason.SITE_CAPTURE
+            else->Reason.SITE_UNKNOWN
+        }
+    }
     private val sequence = AtomicInteger()
     @Volatile private var sink: ((Int, Long, Stage, Reason) -> Unit)? = null
     fun install(adapter: ((Int, Long, Stage, Reason) -> Unit)?) { sink = adapter }
@@ -83,6 +110,8 @@ internal object PinDiagnostic {
                 e is java.net.UnknownHostException -> Reason.DNS_FAILED
                 e is java.net.ProtocolException -> Reason.PROTOCOL_FAILED
                 e is java.security.GeneralSecurityException || e is SecurityException -> Reason.SECURITY_ERROR
+                e is InterruptedException -> Reason.THREAD_INTERRUPTED
+                e is ArithmeticException -> Reason.ARITHMETIC_ERROR
                 e is IllegalStateException -> Reason.STATE_ERROR
                 e is IllegalArgumentException -> Reason.ARGUMENT_ERROR
                 e is java.net.SocketException -> Reason.SOCKET_ERROR
@@ -101,7 +130,7 @@ internal object PinDiagnostic {
                 site?.className == "okhttp3.internal.connection.RealConnection" -> Reason.SITE_OKHTTP_CONNECT
                 site?.className == "java.net.Socket" -> Reason.SITE_JAVA_SOCKET
                 site?.className?.startsWith("com.android.org.conscrypt.") == true -> Reason.SITE_CONSCRYPT
-                else -> Reason.SITE_UNKNOWN
+                else -> runtimeSite(e)
             })
             item = e.cause?.takeIf { it !== e }
         }

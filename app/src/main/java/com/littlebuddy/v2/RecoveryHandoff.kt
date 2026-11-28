@@ -26,6 +26,10 @@ internal class RecoveryHandoff(private val now:()->Long,private val post:(Runnab
     private var lastWakeIdleSerial=-1L
     private val cueRevoked=java.util.concurrent.atomic.AtomicBoolean(false)
     val cuePermitted get()=!cueRevoked.get()
+    override val diagnosticPort get()=com.littlebuddy.v2.parent.PinDiagnostic.CapturePortKind.RECOVERY
+    override val diagnosticState get()=com.littlebuddy.v2.parent.PinDiagnostic.ConsumerState.valueOf(state.name)
+    override val diagnosticReason get()=rejection?.let{com.littlebuddy.v2.parent.PinDiagnostic.ConsumerReason.valueOf(it.name)}
+        ?: if(state==State.CANCELLED)com.littlebuddy.v2.parent.PinDiagnostic.ConsumerReason.CANCELLED else com.littlebuddy.v2.parent.PinDiagnostic.ConsumerReason.NONE
     override val idleSerial get()=if(state==State.LIVE)client?.idleSerial ?: 0 else 0
     override val inputSerial get()=if(state==State.LIVE)client?.inputSerial ?: 0 else 0
     private fun violationLocked():Rejection? {
@@ -55,7 +59,12 @@ internal class RecoveryHandoff(private val now:()->Long,private val post:(Runnab
         reject();return false
     }
     override fun cancel(){synchronized(this){clearLocked()}}
-    override fun check(){if(!synchronized(this){validLocked()}){reject();error("recovery handoff rejected")}}
+    override fun check(){
+        val failure=synchronized(this){
+            if(state==State.CANCELLED)diagnosticReason else violationLocked()?.let{com.littlebuddy.v2.parent.PinDiagnostic.ConsumerReason.valueOf(it.name)}
+        }
+        if(failure!=null){reject();throw CaptureConsumerFailure(failure)}
+    }
     override fun speechBeforeWake(){if(cueRevoked.compareAndSet(false,true))post(Runnable{if(allowed() && state!=State.CANCELLED)cancelCue()})}
     override fun stageWake(boundary:WakeBoundary){
         val accepted=synchronized(this){

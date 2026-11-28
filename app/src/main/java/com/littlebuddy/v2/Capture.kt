@@ -19,10 +19,10 @@ internal class Capture(private val assets: AssetManager, private val owner: Hand
                        private val client: CaptureSessionPort, private val allowed: () -> Boolean = { true },
                        private val recording: (Boolean)->Unit = {},
                        private val diagnosticScope:PinDiagnostic.Scope=PinDiagnostic.Scope(),
-                       private val modelDirectory:java.io.File?=null, private val failed: () -> Unit) {
+                       private val modelDirectory:java.io.File?=null, private val currentScope:()->PinDiagnostic.Scope={diagnosticScope},private val failed: () -> Unit) {
     constructor(assets:AssetManager,owner:Handler,client:VoiceClient,allowed:()->Boolean={true},
         recording:(Boolean)->Unit={},diagnosticScope:PinDiagnostic.Scope=PinDiagnostic.Scope(),
-        modelDirectory:java.io.File?=null,failed:()->Unit):this(assets,owner,ClientCapturePort(client),allowed,recording,diagnosticScope,modelDirectory,failed)
+        modelDirectory:java.io.File?=null,currentScope:()->PinDiagnostic.Scope={diagnosticScope},failed:()->Unit):this(assets,owner,ClientCapturePort(client),allowed,recording,diagnosticScope,modelDirectory,currentScope,failed)
     private val started=AtomicBoolean(false)
     private val cancelled = AtomicBoolean(false)
     @Volatile private var lease:RecorderLease?=null
@@ -47,7 +47,7 @@ internal class Capture(private val assets: AssetManager, private val owner: Hand
     private fun diagnostic(stage:PinDiagnostic.RuntimeStage,joined:Boolean=workerJoined) {
         PinDiagnostic.runtime(PinDiagnostic.RuntimeEvent(stage,diagnosticScope,cancelled=cancelled.get(),
             allowed=runCatching{allowed()}.getOrDefault(false),stopRequested=stopRequested.get(),
-            nativeReleased=nativeProof.released,workerJoined=joined,operation=operation))
+            nativeReleased=nativeProof.released,workerJoined=joined,operation=operation,capturePort=client.diagnosticPort,consumerState=client.diagnosticState))
     }
     /** Fixed scalar trace only for slow operations (or rearm); hard-capped by the adapter. */
     private inline fun <T> measured(kind:PinDiagnostic.CaptureOperation,block:()->T):T {
@@ -108,6 +108,7 @@ internal class Capture(private val assets: AssetManager, private val owner: Hand
         }
         var requestedNativeFrames=0;var actualNativeFrames=0
         var nativeStartBeforeMs=-1L;var nativeStartAfterMs=-1L
+        var positiveReads=0L;var zeroReads=0L
         var nativeReadCalls=0L;var nativeReturnedSamples=0L;var lastNativeReadCount=-1
         fun nativeRead(native:AudioRecord,target:ShortArray):Int {
             operation=PinDiagnostic.CaptureOperation.NATIVE_READ
@@ -115,6 +116,7 @@ internal class Capture(private val assets: AssetManager, private val owner: Hand
             try {
                 val count=measured(PinDiagnostic.CaptureOperation.NATIVE_READ){native.read(target,0,target.size,AudioRecord.READ_NON_BLOCKING)}
                 lastNativeReadCount=count
+                if(count>0)positiveReads++ else if(count==0)zeroReads++
                 if(count>0)nativeReturnedSamples=Math.addExact(nativeReturnedSamples,count.toLong())
                 return count
             }finally{operation=PinDiagnostic.CaptureOperation.NONE}
@@ -187,7 +189,10 @@ internal class Capture(private val assets: AssetManager, private val owner: Hand
                 {!cancelled.get() && allowed()},{Thread.sleep(5)})
             diagnosticStage=PinDiagnostic.Stage.CAPTURE_READ
             PinDiagnostic.event(diagnosticStage,PinDiagnostic.Reason.READY)
-            while (!cancelled.get() && allowed()) {
+            while (!cancelled.get()) {
+                diagnosticStage=PinDiagnostic.Stage.CAPTURE_CONSUMER;step=CaptureReadStep.PERMISSION_CHECK;operation=PinDiagnostic.CaptureOperation.NONE
+                if(!allowed())break
+                step=CaptureReadStep.CONSUMER_CHECK
                 client.check()
                 diagnosticStage=PinDiagnostic.Stage.CAPTURE_CLOCK
                 step=CaptureReadStep.PRE_ROOM
@@ -208,7 +213,7 @@ internal class Capture(private val assets: AssetManager, private val owner: Hand
                 diagnosticStage=PinDiagnostic.Stage.CAPTURE_CLOCK
                 step=CaptureReadStep.POST_READ
                 lastCapturedAt=if(replay)continuity.sampleTime(prefix.replayPosition) else continuity.read(count)
-                if (count == 0) { Thread.sleep(5); continue }
+                if (count == 0) { diagnosticStage=PinDiagnostic.Stage.CAPTURE_READ;step=CaptureReadStep.ZERO_READ_WAIT;Thread.sleep(5); continue }
                 clockCheck(native.recordingState == AudioRecord.RECORDSTATE_RECORDING,CaptureClockReason.RECORDER_NOT_RECORDING)
                 nativeProof = nativeProof.copy(recording=true, frames=nativeProof.frames+count)
                 step=CaptureReadStep.BUFFER_PUSH
@@ -306,13 +311,19 @@ internal class Capture(private val assets: AssetManager, private val owner: Hand
                 val failure=CaptureClockFailure(error.reason,error.evidence,error.longWitness,context())
                 lastClockFailure=failure;CaptureClockDiagnostic.emit(failure)
             }
+            val currentOwner=runCatching{currentScope()}.getOrDefault(PinDiagnostic.Scope())
             PinDiagnostic.runtime(PinDiagnostic.RuntimeEvent(PinDiagnostic.RuntimeStage.CAPTURE_FAILURE,diagnosticScope,
+                currentTransport=currentOwner.transport,currentCapture=currentOwner.capture,
                 cancelled=cancelled.get(),allowed=runCatching{allowed()}.getOrDefault(false),stopRequested=stopRequested.get(),
                 nativeReleased=nativeProof.released,operation=operation,captureStage=diagnosticStage,
                 capturePredicate=(error as? CapturePredicateFailure)?.predicate ?: CapturePredicate.NONE,
                 clockReason=(error as? CaptureClockFailure)?.reason,
                 uploadSamples=uploadSamples,nativeReturnedSamples=nativeReturnedSamples,nativeReadCalls=nativeReadCalls,
-                inputSerial=client.inputSerial,sealedSerial=sealed,readStep=step))
+                capturePort=client.diagnosticPort,consumerState=runCatching{client.diagnosticState}.getOrDefault(PinDiagnostic.ConsumerState.UNKNOWN),
+                consumerReason=(error as? CaptureConsumerFailure)?.reason ?: runCatching{client.diagnosticReason}.getOrDefault(PinDiagnostic.ConsumerReason.NONE),
+                errorKind=PinDiagnostic.runtimeCategory(error),errorSite=PinDiagnostic.runtimeSite(error),ledgerReads=ledger?.readSamples ?: -1,
+                prefixPosition=startup?.replayPosition ?: -1,lastReadCount=lastNativeReadCount,positiveReads=positiveReads,zeroReads=zeroReads,
+                inputSerial=runCatching{client.inputSerial}.getOrDefault(-1),sealedSerial=sealed,readStep=step))
             if (!cancelled.get()) PinDiagnostic.runtimeError(diagnosticStage,error)
             if (!cancelled.get()) owner.post { if(!cancelled.get() && allowed())failed() }
         } finally {

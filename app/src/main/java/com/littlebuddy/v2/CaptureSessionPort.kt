@@ -4,6 +4,9 @@ package com.littlebuddy.v2
  * stage takes ownership (including rejection) iff it returns true. */
 internal data class WakeBoundary(val boot:Long,val tail:Long,val observed:Long,val relativeMs:Long)
 internal interface CaptureSessionPort {
+    val diagnosticPort get()=com.littlebuddy.v2.parent.PinDiagnostic.CapturePortKind.UNKNOWN
+    val diagnosticState get()=com.littlebuddy.v2.parent.PinDiagnostic.ConsumerState.UNKNOWN
+    val diagnosticReason get()=com.littlebuddy.v2.parent.PinDiagnostic.ConsumerReason.NONE
     val idleSerial:Long
     val inputSerial:Long
     fun stageWake(boundary:WakeBoundary) {}
@@ -16,9 +19,13 @@ internal interface CaptureSessionPort {
     fun cancel() {}
 }
 internal class ClientCapturePort(private val client:VoiceClient):CaptureSessionPort {
+    override val diagnosticPort get()=com.littlebuddy.v2.parent.PinDiagnostic.CapturePortKind.DIRECT
+    override val diagnosticState get()=com.littlebuddy.v2.parent.PinDiagnostic.ConsumerState.DIRECT
     override val idleSerial get()=client.idleSerial
     override val inputSerial get()=client.inputSerial
     override fun wake(boundary:WakeBoundary){client.wake(boundary.boot,boundary.tail,boundary.observed,boundary.relativeMs)}
     override fun frame(pcm:ShortArray,speech:Boolean,capturedAt:Long)=client.frame(pcm,speech,capturedAt)
     override fun quiet()=client.quiet()
 }
+
+internal class CaptureConsumerFailure(val reason:com.littlebuddy.v2.parent.PinDiagnostic.ConsumerReason):IllegalStateException("capture consumer rejected")

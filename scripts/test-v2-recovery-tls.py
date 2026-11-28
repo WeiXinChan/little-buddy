@@ -41,7 +41,8 @@ async def run():
    text=driver.read_text();driver=out/'RealRecoveryClient.kt';driver.write_text(text.replace('transportRetired={retired=true},',''))
   sources += [driver,ROOT/'scripts/testing/recovery/TransportRetirementChecks.kt']
   sources += [capture/(n+'.kt') for n in ['Assets','Aec','Android','AbsoluteWake']]
-  wake=out/'WakePort.kt';wake.write_text((capture/'Wake.kt').read_text().replace('val detectedSpeechInRead=true;fun accept(a:ShortArray,n:Int) {}','val detectedSpeechInRead get()=android.media.AudioRecord.capturedFrames<8000;fun accept(a:ShortArray,n:Int) {}'));sources += [wake]
+  wake=out/'WakePort.kt';wake_text=(capture/'Wake.kt').read_text();needle='val detectedSpeechInRead get()=!android.media.AudioRecord.silent;';assert needle in wake_text
+  wake.write_text(wake_text.replace(needle,'val detectedSpeechInRead get()=!android.media.AudioRecord.silent && android.media.AudioRecord.capturedFrames<8000;'));sources += [wake]
   audio=out/'AudioRecordPort.kt';audio.write_text((capture/'Audio.kt').read_text().replace('object AudioFormat {const val CHANNEL_IN_MONO=1;const val ENCODING_PCM_16BIT=2}',''))
   sources += [audio]
   media.write_text(media.read_text().replace('const val CHANNEL_OUT_MONO=1;','const val CHANNEL_IN_MONO=1;const val CHANNEL_OUT_MONO=1;'))
