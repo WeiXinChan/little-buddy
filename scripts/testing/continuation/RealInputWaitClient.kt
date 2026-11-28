@@ -24,7 +24,7 @@ private fun runWait(args:Array<String>){
             if(mode=="continue" && !continued){continued=true;owner.post{SystemClock.now=9000;client.frame(ShortArray(320),true,9000);client.quiet();SystemClock.now=10500}}
             else if(mode!="continue")SystemClock.now+=2501
         }
-        if(armed && status=="listening" && mode.startsWith("stale")){check(retired==0);println("STALE_IGNORED");owner.thawOnce()}
+        if(armed && status=="listening" && (mode.startsWith("stale") || mode=="changed_turn")){check(retired==0);println("STALE_IGNORED");owner.thawOnce()}
     },{}, {_,_->error("no image")},
         failed={failed++;done.countDown()},requiredContract=ReleaseCompatibility.CONTRACT,outputSlot=slot,
         inputWaitRetired={retired++;check(it.revision==1L)},
@@ -35,6 +35,7 @@ private fun runWait(args:Array<String>){
                         if (done.count > 0) owner.postDelayed(this, 5)
                         return
                     }
+                    owner.removeCallbacks(this)
                     SystemClock.now=4848
                     client.frame(ShortArray(320),true,4848)
                     client.quiet()
@@ -49,7 +50,7 @@ private fun runWait(args:Array<String>){
         println("INPUT_WAIT mode=$mode failed=$failed retired=$retired replies=$replies source=${source.name} origin=${origin.name} old_written=${native.writtenTotal} old_max_head=${native.maxHead}")
         check(advanced && native.maxHead==13312 && native.writtenTotal-native.maxHead in 1..1376)
         if(mode=="continue")check(failed==0 && retired==0 && replies==1 && AudioTrack.instances.size==2)
-        else if(mode=="protocol")check(failed==1 && retired==0 && source==PinDiagnostic.FailSource.RECEIVE_PROTOCOL)
+        else if(mode in setOf("protocol","changed_turn"))check(failed==1 && retired==0 && source==if(mode=="protocol")PinDiagnostic.FailSource.RECEIVE_PROTOCOL else PinDiagnostic.FailSource.PLAYBACK_PUMP)
         else {
             check(failed==1 && retired==1 && replies==0 && source==PinDiagnostic.FailSource.INPUT_WAIT)
             check(origin==when(mode){"endpoint"->PinDiagnostic.InputExpiryOrigin.ENDPOINT;"unknown"->PinDiagnostic.InputExpiryOrigin.DECISION;else->PinDiagnostic.InputExpiryOrigin.PUMP})

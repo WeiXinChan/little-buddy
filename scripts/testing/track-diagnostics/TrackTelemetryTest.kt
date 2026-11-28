@@ -22,6 +22,14 @@ class TrackTelemetryTest {
             assertEquals(TrackEndReason.CANCELLED,release.endReason);assertTrue(release.snapshotValid && release.success)
         } finally {owner.close()}
     }
+    @Test fun contentCompletionSeparatesIdleTailUnderruns(){
+        val owner=Handler();val rows=mutableListOf<TrackMetric>()
+        try{val track=AndroidTrack(owner,phase=rows::add,routeLost={});val native=AudioTrack.instances.last()
+            track.write(ShortArray(80),0);track.play();native.playbackHeadPosition=80;native.underrunValue=2
+            track.contentEnded();native.underrunValue=7;track.contentEnded();track.ending(TrackEndReason.NATURAL);track.stop();track.release()
+            val end=rows.last();assertEquals(2,end.contentUnderruns);assertEquals(80,end.contentHead);assertTrue(end.contentBootMs>=0);assertEquals(7,end.endUnderruns)
+        }finally{owner.close()}
+    }
     @Test fun diagnosticGetterOrObserverFailureNeverSkipsNativeRelease(){
         val owner=Handler();val rows=mutableListOf<TrackMetric>()
         try {

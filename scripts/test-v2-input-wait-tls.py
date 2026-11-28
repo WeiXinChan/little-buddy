@@ -30,7 +30,7 @@ async def run():
   subprocess.run(['openssl','req','-x509','-newkey','ec','-pkeyopt','ec_paramgen_curve:P-256','-nodes','-days','1','-subj','/CN=localhost','-addext','subjectAltName=DNS:localhost,IP:127.0.0.1','-keyout',str(out/'key'),'-out',str(out/'cert')],check=True,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
   subprocess.run(['keytool','-importcert','-noprompt','-alias','fixture','-file',str(out/'cert'),'-keystore',str(out/'trust.p12'),'-storetype','PKCS12','-storepass','fixture-only'],check=True,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
   tls=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER);tls.load_cert_chain(out/'cert',out/'key')
-  modes=os.environ.get('INPUT_WAIT_CASES','pump,endpoint,unknown,stale_epoch,stale_revision,stale_session,protocol,continue').split(',')
+  modes=os.environ.get('INPUT_WAIT_CASES','pump,endpoint,unknown,stale_epoch,stale_revision,stale_session,changed_turn,protocol,continue').split(',')
   for mode in modes:
    state=dict(epoch=0,revision=0,player=None,stream=0,sent=0,head=0,probes=0,old=True)
    armed=asyncio.Event();stale=asyncio.Event()
@@ -57,6 +57,9 @@ async def run():
         if mode=='pump':continue
         if mode=='unknown':await send('decision',meaning='unknown')
         elif mode=='protocol':await send('endpoint',completion='invalid')
+        elif mode=='changed_turn':
+         await send('scope',turn=1,protocol_contract='v2-voice2-safety1-images2-volume1-management1-end1',management_v=1,state='active')
+         await send('thinking_wait')
         elif mode.startswith('stale'):
          await send('endpoint',completion='complete',**({'epoch':9} if mode=='stale_epoch' else {'revision':9} if mode=='stale_revision' else {'session':'b'*32}))
          await send('thinking_wait');await asyncio.wait_for(stale.wait(),1)

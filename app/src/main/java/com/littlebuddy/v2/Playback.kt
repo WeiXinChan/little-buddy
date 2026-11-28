@@ -13,6 +13,7 @@ internal interface TrackPort {
     fun flush()
     fun stop()
     fun ending(reason:TrackEndReason) {}
+    fun contentEnded() {}
     fun release()
 }
 
@@ -199,7 +200,7 @@ internal class Playback(private val factory: () -> TrackPort, private val now: (
 
     /** Classification only; no media stop, ACK, timer renewal or context mutation. */
     fun completed(headEnd:Long) {
-        if(binding!=null && local==null && !suspended && queue.isEmpty() && head==written && headEnd==head)naturalCompleted=true
+        if(binding!=null && local==null && !suspended && queue.isEmpty() && head==written && headEnd==head){naturalCompleted=true;try{track?.contentEnded()}catch(_:Throwable){}}
     }
     fun stop():StopResult=stop(if(naturalCompleted)TrackEndReason.NATURAL else TrackEndReason.CANCELLED)
     fun stop(reason:TrackEndReason): StopResult {

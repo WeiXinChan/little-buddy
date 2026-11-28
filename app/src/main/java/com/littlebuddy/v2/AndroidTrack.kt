@@ -19,6 +19,9 @@ internal class AndroidTrack(handler: Handler,
     private var afterPlayUnderruns=-1
     private var endUnderruns=-1
     private var endHead=-1L
+    private var contentUnderruns=-1
+    private var contentBoot=-1L
+    private var contentHead=-1L
     private var endReason=TrackEndReason.NONE
     private val serial=if(phase!=null)nextSerial.incrementAndGet() else -1L
     companion object {private val nextSerial=java.util.concurrent.atomic.AtomicLong()}
@@ -28,6 +31,7 @@ internal class AndroidTrack(handler: Handler,
         if(phase==null)return
         try{phase.invoke(TrackMetric(kind,duration,success,nativeTrackSerial=serial,startUnderruns=startUnderruns,
             afterPlayUnderruns=afterPlayUnderruns,endUnderruns=endUnderruns,releaseUnderruns=releaseUnderruns,
+            contentUnderruns=contentUnderruns,contentBootMs=contentBoot,contentHead=contentHead,
             writtenFrames=written,playedFrames=endHead,headBeforeRelease=releaseHead,endReason=endReason,
             snapshotValid=if(kind==ClientPhase.TRACK_RELEASE)endUnderruns>=0 && endHead>=0 && releaseUnderruns>=0 && releaseHead>=0 else endUnderruns>=0 && endHead>=0))}catch(_:Throwable){}
     }
@@ -91,6 +95,10 @@ internal class AndroidTrack(handler: Handler,
     override fun mute() { muted=true; check(track.setVolume(0f) == AudioTrack.SUCCESS) }
     override fun flush() = track.flush()
     override fun stop() { track.stop(); check(track.playState == AudioTrack.PLAYSTATE_STOPPED) }
+    override fun contentEnded() {
+        if(phase==null || contentBoot>=0)return
+        contentUnderruns=underruns();contentHead=observedHead();contentBoot=android.os.SystemClock.elapsedRealtime()
+    }
     override fun ending(reason:TrackEndReason) {
         if(phase==null || endReason!=TrackEndReason.NONE)return
         endReason=reason;endUnderruns=underruns();endHead=observedHead()

@@ -10,12 +10,14 @@ internal data class ClientPhaseEvent(val scope:PinDiagnostic.Scope,val phase:Cli
     val receivedBootMs:Long=-1,val capturedLastSpeechBootMs:Long=-1,val stream:Int=-1,val accepted:Boolean=true,
     val durationNs:Long=-1,val minBufferBytes:Int=-1,val configuredBufferBytes:Int=-1,val actualBufferFrames:Int=-1,val startThresholdFrames:Int=-1,
     val nativeTrackSerial:Long=-1,val startUnderruns:Int=-1,val afterPlayUnderruns:Int=-1,val endUnderruns:Int=-1,val releaseUnderruns:Int=-1,
+    val contentUnderruns:Int=-1,val contentBootMs:Long=-1,val contentHead:Long=-1,
     val writtenFrames:Long=-1,val playedFrames:Long=-1,val headBeforeRelease:Long=-1,val endReason:TrackEndReason=TrackEndReason.NONE,val snapshotValid:Boolean=false) {
-    fun format(monoMs:Long)="mono_ms=$monoMs stage=CLIENT_PHASE phase=${phase.name} phase_boot_ms=$phaseBootMs captured_last_speech_boot_ms=$capturedLastSpeechBootMs received_boot_ms=$receivedBootMs activity=${scope.activity} transport=${scope.transport} capture=${scope.capture} epoch=$epoch revision=$revision wire_revision=$wireRevision wire_seq=$wireSequence stream=$stream accepted=$accepted duration_ns=$durationNs min_buffer_bytes=$minBufferBytes configured_buffer_bytes=$configuredBufferBytes actual_buffer_frames=$actualBufferFrames start_threshold_frames=$startThresholdFrames native_track=$nativeTrackSerial start_underruns=$startUnderruns after_play_underruns=$afterPlayUnderruns end_underruns=$endUnderruns release_underruns=$releaseUnderruns written_frames=$writtenFrames played_frames=$playedFrames head_before_release=$headBeforeRelease end_reason=${endReason.name} snapshot_valid=$snapshotValid"
+    fun format(monoMs:Long)="mono_ms=$monoMs stage=CLIENT_PHASE phase=${phase.name} phase_boot_ms=$phaseBootMs captured_last_speech_boot_ms=$capturedLastSpeechBootMs received_boot_ms=$receivedBootMs activity=${scope.activity} transport=${scope.transport} capture=${scope.capture} epoch=$epoch revision=$revision wire_revision=$wireRevision wire_seq=$wireSequence stream=$stream accepted=$accepted duration_ns=$durationNs min_buffer_bytes=$minBufferBytes configured_buffer_bytes=$configuredBufferBytes actual_buffer_frames=$actualBufferFrames start_threshold_frames=$startThresholdFrames native_track=$nativeTrackSerial start_underruns=$startUnderruns after_play_underruns=$afterPlayUnderruns end_underruns=$endUnderruns release_underruns=$releaseUnderruns content_underruns=$contentUnderruns content_boot_ms=$contentBootMs content_head=$contentHead written_frames=$writtenFrames played_frames=$playedFrames head_before_release=$headBeforeRelease end_reason=${endReason.name} snapshot_valid=$snapshotValid"
 }
 internal data class TrackMetric(val phase:ClientPhase,val durationNs:Long,val success:Boolean,
     val minBufferBytes:Int=-1,val configuredBufferBytes:Int=-1,val actualBufferFrames:Int=-1,val startThresholdFrames:Int=-1,
     val nativeTrackSerial:Long=-1,val startUnderruns:Int=-1,val afterPlayUnderruns:Int=-1,val endUnderruns:Int=-1,val releaseUnderruns:Int=-1,
+    val contentUnderruns:Int=-1,val contentBootMs:Long=-1,val contentHead:Long=-1,
     val writtenFrames:Long=-1,val playedFrames:Long=-1,val headBeforeRelease:Long=-1,val endReason:TrackEndReason=TrackEndReason.NONE,val snapshotValid:Boolean=false)
 internal object ClientPhasePort {
     @Volatile private var sink:((ClientPhaseEvent)->Unit)?=null
@@ -64,7 +66,7 @@ internal class ClientPhases(private val scope:PinDiagnostic.Scope,private val bo
                 minBufferBytes=metric.minBufferBytes,configuredBufferBytes=metric.configuredBufferBytes,
                 actualBufferFrames=metric.actualBufferFrames,startThresholdFrames=metric.startThresholdFrames,
                 nativeTrackSerial=metric.nativeTrackSerial,startUnderruns=metric.startUnderruns,afterPlayUnderruns=metric.afterPlayUnderruns,
-                endUnderruns=metric.endUnderruns,releaseUnderruns=metric.releaseUnderruns,writtenFrames=metric.writtenFrames,
+                contentUnderruns=metric.contentUnderruns,contentBootMs=metric.contentBootMs,contentHead=metric.contentHead,endUnderruns=metric.endUnderruns,releaseUnderruns=metric.releaseUnderruns,writtenFrames=metric.writtenFrames,
                 playedFrames=metric.playedFrames,headBeforeRelease=metric.headBeforeRelease,endReason=metric.endReason,snapshotValid=metric.snapshotValid))
         }catch(_:Throwable){}
     }
