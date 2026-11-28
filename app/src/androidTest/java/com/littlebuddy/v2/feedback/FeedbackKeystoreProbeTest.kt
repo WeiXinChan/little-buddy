@@ -15,9 +15,11 @@ import org.junit.Test
 class FeedbackKeystoreProbeTest {
     @Test fun firstEmptyCoreAndExistingRecordUseRandomizedKeystoreIvWithoutScreenCredential() {
         assumeTrue(InstrumentationRegistry.getArguments().getString("feedbackKeystoreProbe")=="true")
-        val context=InstrumentationRegistry.getInstrumentation().context
+        val context=InstrumentationRegistry.getInstrumentation().targetContext
         val suffix=UUID.randomUUID().toString()
         val alias="little-buddy.test.feedback.$suffix"
+        // Instrumentation runs under the TARGET uid, not the test APK uid.
+        // A fresh child of target cache is writable without touching existing materials.
         val directory=File(context.cacheDir,"feedback-probe-$suffix")
         val keys=KeyStore.getInstance("AndroidKeyStore").apply{load(null)}
         try {
@@ -38,7 +40,7 @@ class FeedbackKeystoreProbeTest {
             try {assertArrayEquals(before,after)}finally{before.fill(0);after.fill(0)}
         } finally {
             // Remove only resources minted in this method, never real feedback/PIN/transport keys.
-            keys.deleteEntry(alias);directory.deleteRecursively()
+            try {keys.deleteEntry(alias)} finally {directory.deleteRecursively()}
         }
     }
 }

@@ -331,6 +331,20 @@ jobs:
           report "- Debug APK bytes: $(stat -c %s app/build/outputs/apk/debug/app-debug.apk)"
           report "- CI release APK bytes: $(stat -c %s app/build/outputs/apk/ciRelease/app-ciRelease-unsigned.apk)"
           if [[ "$api" == 26 ]]; then
+            # This API keeps its narrower SSH suite, but still executes the real
+            # Keystore probe once. Strict result accounting rejects all skips.
+            probe_class=com.littlebuddy.v2.feedback.FeedbackKeystoreProbeTest
+            probe_case=firstEmptyCoreAndExistingRecordUseRandomizedKeystoreIvWithoutScreenCredential
+            probe_result="$ANDROID_AVD_HOME/feedback-keystore.instrumentation"
+            probe_start=$SECONDS
+            probe_status=0
+            timeout --kill-after=5s 45s "$adb" -s "$serial" shell am instrument -w -r \
+              -e class "$probe_class#$probe_case" -e feedbackKeystoreProbe true \
+              com.littlebuddy.sim.test/com.littlebuddy.SimUiRunner 2>&1 | \
+              tr -d '\r' >"$probe_result" || probe_status=$?
+            "$RUNNER_TEMP/smoke-venv/bin/python" scripts/android-ci-result.py \
+              "$probe_result" "$probe_class" "$probe_case" feedback-keystore-api26 \
+              "$((SECONDS-probe_start))" "$probe_status" | tee -a "$GITHUB_STEP_SUMMARY"
             scripts/android-ci-ssh "$serial" "$ANDROID_AVD_HOME" "$api" &
             instrument_pid=$!
             wait "$instrument_pid"
