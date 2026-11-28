@@ -130,6 +130,7 @@ class VoicePeer:
         self.revision = 0
         self.analysis = None
         self.input_resolution = None
+        self.last_empty_scope = None
         self.prompted_revision = None
         self.quarantined = False
         self.suspended = False
@@ -742,6 +743,8 @@ class VoicePeer:
                 or kind=='input' and event.get('speech',True)):
             if self.continuation is not None:self.continuation.cancel()
         if blocked:return
+        if kind in {'wake','wake_solo','management_pause','end'}:
+            self.last_empty_scope = None
         stage={'probe':'probe_received','seal':'seal_received','stop':'stop_received','bind':'bind_received','ack':'ack_received'}.get(kind)
         if stage:stage_timing.mark(stage,self)
         if kind=='scope':
@@ -1036,8 +1039,15 @@ class VoicePeer:
         await self.owned(operation,self.send,'scope',management_v=1,state='active',**fields)
         ensure_resolved()
         if failure is None:
-            await self.owned(operation,self.send,'decision',meaning='unknown',intent='',revision=operation.revision)
+            scope = (operation.session_id, operation.session.connection, operation.turn, operation.private_mode)
+            prompt = 'meaning' if outcome == 'semantic_unknown' else 'empty'
+            if outcome == 'asr_empty' and self.last_empty_scope == scope:
+                prompt = 'simple'
+            self.last_empty_scope = scope if outcome == 'asr_empty' else None
+            await self.owned(operation,self.send,'decision',meaning='unknown',intent='',
+                             revision=operation.revision,clarification=prompt)
         else:
+            self.last_empty_scope = None
             from backend.dashscope import SpeechTaskError
             if isinstance(failure,(VoiceFault,SafetyFault)):code=failure.code
             elif isinstance(failure,TimeoutError):code='timeout'
@@ -1129,6 +1139,7 @@ class VoicePeer:
         if meaning=='unknown':
             await self.finish_input_analysis(Operation(self,self.epoch,revision),outcome='semantic_unknown')
             return
+        self.last_empty_scope = None
         if meaning in {'volume_up','volume_down'}:
             session,epoch,turn,connection=self.session,self.epoch,self.session.turn,self.session.connection
             key=(session.session,connection,turn,epoch,revision)

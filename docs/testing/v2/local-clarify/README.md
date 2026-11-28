@@ -13,3 +13,11 @@ Run `scripts/with-build-lock python3 scripts/test-local-clarification.py` for ac
 No installation/deployment is performed by the author. Real fixed asset is158400bytes/79200samples/3.3s; SHA256/provenance in asset.json. It was generated once by root, unmodified; not a fixture or proof of device playback.
 
 Root reviews one canonical private same-signer code34 APK before any device action.
+
+### A17 分支与重放
+
+服务端在原有 decision/unknown 增加可选 clarification 枚举。empty 使用原句；simple 用于同连接、会话、轮次和隐私模式下再次空识别，播“说一个词就好，你想聊什么？”；meaning 用于已识别、已 seal 且语义不明，播“你指的是谁，或者哪样东西？”。只保存上一澄清的归属，不保存原话或猜测候选。供应商异常沿用 failure。旧客户端忽略新增字段，新客户端遇旧服务或未知枚举使用原资产。
+
+新增两句以 espeak-ng cmn、速度 155 离线合成，ffmpeg 转为 24 kHz 单声道 PCM16LE，与原资产共用校验、播放器和取消路径。音色仍需交付侧听审。
+
+复跑使用构建锁串行执行 `python3 -m unittest tests.v2.test_post_solo_probe`、`python3 scripts/test-local-clarification.py`、`python3 scripts/test-unknown-input-tls.py` 和 `python3 scripts/test-v2-rc9-preparation.py`。客户端脚本依赖已有 v2Debug 编译类，TLS 脚本另需 ANDROID_JAR 指向本地 SDK。

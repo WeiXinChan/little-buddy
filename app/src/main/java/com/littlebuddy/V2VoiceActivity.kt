@@ -448,7 +448,7 @@ class V2VoiceActivity : Activity() {
                             if(expired)expiryCaptureRestart.arm(transportRevision)
                             eyes(); resumeConfigured() } }
                 } } }, requiredContract=ReleaseCompatibility.CONTRACT,
-                clarification={com.littlebuddy.v2.ClarificationAsset.load(assets)},
+                clarification={com.littlebuddy.v2.ClarificationAsset.load(assets,it)},
                 outputSlot=outputSlot,captureImport=recoveryGrant!=null,failureClassified={serverFailure=it},transportRetired={transportRetired=true},
                 http=http, closeTransport={ ssh?.close() }, diagnosticScope=diagnosticScope(ticket,0), actualOutput={playing->
                     if(playing && foreground && focused && ticket==transportRevision && lastLog!=com.littlebuddy.v2.feedback.LogStage.PLAY) {

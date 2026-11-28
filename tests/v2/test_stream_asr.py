@@ -165,7 +165,8 @@ class StreamTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(any(e['type']=='decision' and e.get('meaning')=='unknown' for e in self.socket.events))
     async def test_empty_and_unknown_keep_existing_resolution_no_audio(self):
         await self.send('wake')
-        for empty in (True,False):
+        for cue in ("empty","simple","meaning","empty"):
+            empty = cue != "meaning"
             self.socket.events.clear();self.port.text='' if empty else '固定合成输入。'
             self.port.endpoint_result=dict(completion='complete',meaning='unknown')
             await self.send('advance',revision=self.peer.revision+1);await self.pcm()
@@ -174,6 +175,7 @@ class StreamTests(unittest.IsolatedAsyncioTestCase):
             if not empty:await self.send('seal',revision=self.peer.revision)
             decisions=[e for e in self.socket.events if e['type']=='decision']
             self.assertEqual(len(decisions),1);self.assertEqual(decisions[0]['meaning'],'unknown')
+            self.assertEqual(decisions[0]['clarification'],cue)
             self.assertEqual({k:decisions[0][k] for k in ('revision','epoch')},{k:scope[k] for k in ('revision','epoch')})
             scopes=[e for e in self.socket.events if e['type']=='scope']
             self.assertEqual(len(scopes),1);self.assertEqual({k:scopes[0][k] for k in scope},scope)
