@@ -1,7 +1,7 @@
 {
   "format": 1,
-  "version_code": 42,
-  "version_name": "2.0.0-rc9.nopin.rewake1",
+  "version_code": 43,
+  "version_name": "2.0.0-rc9.nopin.transport1",
   "application_id": "com.littlebuddy.sim.v2",
   "protocol_contract": "v2-voice2-safety1-images2-volume1-management1-end1",
   "source_base": "87c5b92779b0144b0d54724907cc360d027348d7"

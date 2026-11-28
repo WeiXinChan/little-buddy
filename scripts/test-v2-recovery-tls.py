@@ -19,20 +19,27 @@ async def run():
  # Other production dependencies come from the matching normal Android compile.
  client_source=Path(os.environ.get('RECOVERY_VOICECLIENT_SOURCE',str(ROOT/'app/src/main/java/com/littlebuddy/v2/VoiceClient.kt'))).resolve()
  print('WORKTREE_HANDOFF_SOURCE_SHA256',hashlib.sha256(Path(os.environ.get('HANDOFF_SOURCE',str(ROOT/'app/src/main/java/com/littlebuddy/v2/RecoveryHandoff.kt'))).read_bytes()).hexdigest(),flush=True)
- print('WORKTREE_RECOVERY_DRIVER_SHA256',hashlib.sha256((ROOT/'scripts/testing/recovery/RealRecoveryClient.kt').read_bytes()).hexdigest(),flush=True)
- print('WORKTREE_VOICECLIENT_SOURCE_SHA256',hashlib.sha256(client_source.read_bytes()).hexdigest(),flush=True)
+ print('WORKTREE_RECOVERY_DRIVER_SHA256',hashlib.sha256((Path(os.environ.get('RECOVERY_DRIVER_SOURCE',str(ROOT/'scripts/testing/recovery/RealRecoveryClient.kt')))).read_bytes()).hexdigest(),flush=True)
+ baseline=os.environ.get('RECOVERY_TRANSPORT_BASELINE')=='1'
+ baseline_bytes=subprocess.check_output(['git','show','01299adfff707098e2a848c37147c7095a71b064:app/src/main/java/com/littlebuddy/v2/VoiceClient.kt'],cwd=ROOT) if baseline else None
+ print('WORKTREE_VOICECLIENT_SOURCE_SHA256',hashlib.sha256(baseline_bytes if baseline else client_source.read_bytes()).hexdigest(),flush=True)
  with tempfile.TemporaryDirectory(dir=ROOT,prefix='expiry-tls-') as folder:
   out=Path(folder);ports=ROOT/'scripts/testing/media'
+  if baseline:
+   client_source=out/'VoiceClient.kt';client_source.write_bytes(baseline_bytes)
   owner_port=out/'OwnerPorts.kt';owner_port.write_text((ports/'OwnerPorts.kt').read_text().replace('executor.execute(r);return true','if(executor.isShutdown)return false;return try{executor.execute{try{r.run()}catch(t:Throwable){t.printStackTrace();throw t}};true}catch(_:RejectedExecutionException){false}'))
   text=owner_port.read_text().replace('object SystemClock {@JvmStatic fun elapsedRealtime()=System.nanoTime()/1_000_000}', 'object SystemClock {@JvmField var now=100000L;@JvmStatic fun elapsedRealtime()=now;@JvmStatic fun advance(ms:Long){now+=ms}}')
   owner_port.write_text(text)
   media=out/'MediaPorts.kt';media.write_text((ports/'MediaPorts.kt').read_text().replace('val instances=','@JvmField var releaseFails=false;val instances=').replace('fun release(){state=0}','fun release(){if(releaseFails)error("fixture release");state=0}').replace('fun addOnRoutingChangedListener(l:AudioRouting.OnRoutingChangedListener,h:android.os.Handler){}','var savedRoute:AudioRouting.OnRoutingChangedListener?=null;fun addOnRoutingChangedListener(l:AudioRouting.OnRoutingChangedListener,h:android.os.Handler){savedRoute=l}').replace('override val routedDevice=AudioDeviceInfo()','override var routedDevice=AudioDeviceInfo()').replace('val instances=','@JvmField var advanceOnBuild=false;val instances=').replace('fun build()=AudioTrack()','fun build():AudioTrack{if(advanceOnBuild){advanceOnBuild=false;android.os.SystemClock.advance(15001)};return AudioTrack()}'))
   sources=[owner_port]+[media]+[ports/(n+'.kt') for n in ['Base64Port','JsonPort']]+[ROOT/'scripts/testing/unknown-input/RealUnknownClient.kt']
-  sources += [client_source if n=='VoiceClient' else ROOT/'app/src/main/java/com/littlebuddy/v2'/(n+'.kt') for n in ['VoiceClient','InputGate','SessionTermination','AndroidTrack','ClientPhases','Playback','OutputSlot']]
+  sources += [client_source if n=='VoiceClient' else ROOT/'app/src/main/java/com/littlebuddy/v2'/(n+'.kt') for n in ['VoiceClient','InputGate','SessionTermination','TransportRetirement','AndroidTrack','ClientPhases','Playback','OutputSlot']]
   sources += [ROOT/'app/src/main/java/com/littlebuddy/v2/parent/PinDiagnostic.kt']
   capture=ROOT/'scripts/testing/capture'
   sources=[p for p in sources if p.name!='RealUnknownClient.kt']
-  sources += [ROOT/'scripts/testing/recovery/RealRecoveryClient.kt']
+  driver=Path(os.environ.get('RECOVERY_DRIVER_SOURCE',str(ROOT/'scripts/testing/recovery/RealRecoveryClient.kt')))
+  if baseline:
+   text=driver.read_text();driver=out/'RealRecoveryClient.kt';driver.write_text(text.replace('transportRetired={retired=true},',''))
+  sources += [driver,ROOT/'scripts/testing/recovery/TransportRetirementChecks.kt']
   sources += [capture/(n+'.kt') for n in ['Assets','Aec','Android','AbsoluteWake']]
   wake=out/'WakePort.kt';wake.write_text((capture/'Wake.kt').read_text().replace('val detectedSpeechInRead=true;fun accept(a:ShortArray,n:Int) {}','val detectedSpeechInRead get()=android.media.AudioRecord.capturedFrames<8000;fun accept(a:ShortArray,n:Int) {}'));sources += [wake]
   audio=out/'AudioRecordPort.kt';audio.write_text((capture/'Audio.kt').read_text().replace('object AudioFormat {const val CHANNEL_IN_MONO=1;const val ENCODING_PCM_16BIT=2}',''))
@@ -45,13 +52,14 @@ async def run():
   subprocess.run(['openssl','req','-x509','-newkey','ec','-pkeyopt','ec_paramgen_curve:P-256','-nodes','-days','1','-subj','/CN=localhost','-addext','subjectAltName=DNS:localhost,IP:127.0.0.1','-keyout',str(out/'key'),'-out',str(out/'cert')],check=True,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
   subprocess.run(['keytool','-importcert','-noprompt','-alias','fixture','-file',str(out/'cert'),'-keystore',str(out/'trust.p12'),'-storetype','PKCS12','-storepass','fixture-only'],check=True,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
   tls=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER);tls.load_cert_chain(out/'cert',out/'key')
-  modes='success,slow,stale_scope,quota,auth,timeout,timeout_slow,timeout_idle,timeout_stale,safety,unknown,unscoped,production_quality,production_quality_stream,live_rewake'.split(',')
-  selected=os.environ.get('RECOVERY_CASES',','.join(modes)).split(',')
+  modes='success,slow,stale_scope,quota,auth,timeout,timeout_slow,timeout_idle,timeout_stale,safety,unknown,unscoped,production_quality,production_quality_stream,live_rewake,transport_before,transport_restart,transport_eof,transport_policy,transport_handshake,transport_input,transport_playing,transport_expired'.split(',')
+  selected=os.environ.get('RECOVERY_CASES',','.join(m for m in modes if m!='transport_before')).split(',')
   assert selected and set(selected)<=set(modes)
+  assert (selected==['transport_before']) if baseline else ('transport_before' not in selected)
   for mode in selected:
    connections=[];wire=[]
    async def peer(ws):
-    index=len(connections);connections.append(index);epoch=0;revision=0;count=0;player=None;session=('a' if index==0 else 'b')*32
+    index=len(connections);connections.append(index);epoch=0;revision=0;count=0;player=None;finished=set();session=('a' if index==0 else 'b')*32
     async def send(kind,**kw):
      event=dict(v=2,type=kind,epoch=epoch,session=session,turn=0,revision=revision);event.update(kw)
      if kind=='failure' and mode=='unscoped':event={k:event[k] for k in ('v','type','epoch','code')}
@@ -61,7 +69,13 @@ async def run():
       event=json.loads(raw);kind=event['type'];wire.append((index,kind))
       if kind=='scope':
        if index==1 and mode in ('slow','timeout_slow'):await asyncio.sleep(2.6)
+       if index==0 and mode=='transport_handshake':
+        await ws.close(code=1001);continue
        await send('scope',protocol_contract='v2-voice2-safety1-images2-volume1-management1-end1',management_v=1,state='active')
+       if index==0 and mode in ('transport_before','transport_restart','transport_eof','transport_policy'):
+        await asyncio.sleep(.08)
+        if mode in ('transport_eof','transport_before'):ws.transport.abort()
+        else:await ws.close(code=1008 if mode=='transport_policy' else 1001)
        if index==0 and mode=='timeout_idle':
         await asyncio.sleep(.05);await send('failure',code='timeout')
       elif kind=='wake' and index==0:pass
@@ -70,7 +84,10 @@ async def run():
        revision=event['revision']
       elif kind=='input':count+=1
       elif kind=='probe':
-       if index==0:await send('failure',code=('timeout' if mode.startswith('timeout') else mode if mode in ('quota','auth','safety') else 'synthetic_unknown' if mode=='unknown' else 'voice'),**({'revision':9} if mode in ('stale_scope','timeout_stale') else {}))
+       if index==0 and mode=='transport_expired':pass
+       elif index==0 and mode=='transport_input':ws.transport.abort()
+       elif index==0 and mode=='transport_playing':await send('open')
+       elif index==0:await send('failure',code=('timeout' if mode.startswith('timeout') else mode if mode in ('quota','auth','safety') else 'synthetic_unknown' if mode=='unknown' else 'voice'),**({'revision':9} if mode in ('stale_scope','timeout_stale') else {}))
        else:await send('endpoint',completion='complete')
       elif kind=='seal':await send('decision',meaning='new_turn',intent='fixture')
       elif kind=='stop':
@@ -80,7 +97,10 @@ async def run():
        player=event['player'];await send('bound',player=player,stream=1,identity=dict(session=session,turn=0))
        import base64
        await send('audio',player=player,stream=1,segment='fixed',start=0,end=480,pcm=base64.b64encode(bytes(960)).decode())
-      elif kind=='ack' and event['head']==480:await send('reply_end',head=480,public_facts=0)
+      elif kind=='ack' and event['head']==480 and player not in finished:
+       finished.add(player)
+       if index==0 and mode=='transport_playing':ws.transport.abort()
+       else:await send('reply_end',head=480,public_facts=0)
     except Exception as e:
      from websockets.exceptions import ConnectionClosed
      if not isinstance(e,ConnectionClosed):raise
@@ -115,14 +135,16 @@ async def run():
     port=server.sockets[0].getsockname()[1]
     process=await asyncio.create_subprocess_exec('java','-Xmx256m','-Djavax.net.ssl.trustStore='+str(out/'trust.p12'),'-Djavax.net.ssl.trustStorePassword=fixture-only','-cp',os.pathsep.join([str(out/'classes'),*runtime]),'com.littlebuddy.v2.RealRecoveryClientKt',f'wss://localhost:{port}/v2/voice',mode)
     try:
-     code=await asyncio.wait_for(process.wait(),35 if mode=='live_rewake' else 12)
+     code=await asyncio.wait_for(process.wait(),35 if mode=='live_rewake' else 23 if mode=='transport_expired' else 12)
      if code:
       from collections import Counter
       print('RECOVERY_WIRE_COUNTS',Counter(wire),flush=True)
      assert code==0,mode
     finally:
      if process.returncode is None:process.kill();await process.wait()
-   assert len(connections)==(2 if mode in ('success','slow','timeout','timeout_slow','production_quality','production_quality_stream','live_rewake') else 1),connections
-   assert not any(i==0 and k=='ack' for i,k in wire),'failed generation ACK'
+   assert len(connections)==(2 if mode in ('success','slow','timeout','timeout_slow','production_quality','production_quality_stream','live_rewake','transport_restart','transport_eof','transport_input','transport_playing') else 1),connections
+   assert not any(i==0 and k=='ack' for i,k in wire) or mode=='transport_playing','failed generation ACK'
+   if mode=='transport_playing':assert 1<=sum(i==0 and k=='ack' for i,k in wire)<=2,'real packet head/progress ACK only'
+   if mode.startswith('transport_'):assert not any(i==1 and k=='input' for i,k in wire) or mode not in ('transport_policy','transport_handshake')
    print('RECOVERY_PEER',mode,'connections',len(connections),'PASS',flush=True)
 asyncio.run(run())
