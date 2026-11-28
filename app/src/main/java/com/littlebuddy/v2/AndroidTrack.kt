@@ -30,7 +30,7 @@ internal class AndroidTrack(handler: Handler,
     private var supplyTrace=if(!supplyEnabled())null else TrackSupplySampler(
         {android.os.SystemClock.elapsedRealtime()},{underruns()},{observedHead()}) { metric ->
             try{phase?.invoke(TrackMetric(ClientPhase.TRACK_SUPPLY,(metric.afterBoot-metric.beforeBoot)*1_000_000,metric.valid,
-                nativeTrackSerial=serial,supply=metric))}catch(_:Throwable){}
+                nativeTrackSerial=serial,supply=metric,writtenFrames=metric.written-metric.base,playedFrames=metric.headAfter,snapshotValid=metric.valid))}catch(_:Throwable){}
         }
     companion object {private val nextSerial=java.util.concurrent.atomic.AtomicLong()}
     private fun underruns():Int=try{track.underrunCount}catch(_:Throwable){-1}
@@ -40,8 +40,8 @@ internal class AndroidTrack(handler: Handler,
         try{phase.invoke(TrackMetric(kind,duration,success,nativeTrackSerial=serial,startUnderruns=startUnderruns,
             afterPlayUnderruns=afterPlayUnderruns,endUnderruns=endUnderruns,releaseUnderruns=releaseUnderruns,
             contentUnderruns=contentUnderruns,contentBootMs=contentBoot,contentHead=contentHead,supply=supplyTrace?.last,
-            writtenFrames=written,playedFrames=endHead,headBeforeRelease=releaseHead,endReason=endReason,
-            snapshotValid=if(kind==ClientPhase.TRACK_RELEASE)endUnderruns>=0 && endHead>=0 && releaseUnderruns>=0 && releaseHead>=0 else endUnderruns>=0 && endHead>=0))}catch(_:Throwable){}
+            writtenFrames=written,playedFrames=if(kind==ClientPhase.TRACK_CONTENT_END)contentHead else endHead,headBeforeRelease=releaseHead,endReason=endReason,
+            snapshotValid=if(kind==ClientPhase.TRACK_CONTENT_END)contentUnderruns>=0 && contentHead>=0 else if(kind==ClientPhase.TRACK_RELEASE)endUnderruns>=0 && endHead>=0 && releaseUnderruns>=0 && releaseHead>=0 else endUnderruns>=0 && endHead>=0))}catch(_:Throwable){}
     }
     private val listener = AudioRouting.OnRoutingChangedListener { routing ->
         val next = routing.routedDevice?.id

@@ -14,7 +14,7 @@ Android官方将 [getUnderrunCount](https://developer.android.com/reference/andr
 
 ## 新数值契约
 
-沿用现有ClientPhase通道与进程15分钟/256行上限（48 phase、16 critical、32 operation等原分配不变）。每个真实native owner只保留上一标量快照，最多20Hz查询，最多尝试发4条TRACK_SUPPLY增量事件；不记每帧日志、不建scope历史集合。TRACK_CONTENT_END在原有完成判据满足时立即发一次；TRACK_END/RELEASE携带最后摘要。全局预算可能丢弃事件，不能据无日志证明零欠载；observed_changes与increment_rows供检查截断，后者是尝试投递数。
+沿用现有ClientPhase通道与进程15分钟/256行上限（48 phase、16 critical、32 operation等原分配不变）。每个真实native owner只保留上一标量快照，常规最多20Hz查询（内容确认/自然清理各额外一次），最多尝试发4条TRACK_SUPPLY增量事件；不记每帧日志、不建scope历史集合。TRACK_CONTENT_END在原有完成判据满足时立即发一次；TRACK_END/RELEASE携带最后摘要。全局预算可能丢弃事件，不能据无日志证明零欠载；observed_changes与increment_rows供检查截断，后者是尝试投递数。
 
 供给快照用BOOT括住head-before / underrunCount / head-after三次getter，并记录：前次BOOT/head/written/queue-end、本次两个head、written、已收到queue-end、尚未交native的未来帧数、nativeBase、暂停状态、最近write起止/返回帧数以及zero/partial-write计数。计数不可用/回退、head越界或计时异常标为无效，不伪装成0。初始seed没有可信head/written/queue-end坐标时用-1。head为该native的局部坐标，written/queue-end为原流坐标；用nativeBase换算。主动取消/故障/重连不加forced查询，复用缓存区间及原终态计数，避免延迟释放。
 
