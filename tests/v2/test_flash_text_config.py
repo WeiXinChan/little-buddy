@@ -72,7 +72,7 @@ class Flash(unittest.IsolatedAsyncioTestCase):
 
     async def test_allowlist_model_schema_and_probe_admission_are_exact(self):
         self.assertEqual(TEXT_MODEL,'deepseek-v4.1-flash-1017');self.assertEqual(IMAGE_REVIEW_MODEL,'qwen4-max')
-        for bad in ('qwen3-omni-flash','deepseek-typo','qwen3.8-flash',''):
+        for bad in ('qwen3-omni-flash','deepseek-typo','qwen3.8-flash-typo',''):
             config=dict(CONFIG,DASHSCOPE_LLM_MODEL=bad)
             with self.assertRaises(ValueError):settings(environment=config)
             if bad:

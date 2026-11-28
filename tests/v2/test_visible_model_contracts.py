@@ -34,6 +34,7 @@ class Contracts(unittest.IsolatedAsyncioTestCase):
         await p.endpoint('合成输入',{});await p.plan('合成输入',{});await p.facts('合成输入');await p.safe('合成回应',{});await p.compact([])
         self.assertEqual(len(calls),5)
         for body,schema in zip(calls,(schemas.ENDPOINT,schemas.PLAN,schemas.FACTS,schemas.REVIEW,schemas.COMPACT)):
+            self.assertEqual(body['model'],self.model_name)
             instruction=body['messages'][0]['content']
             self.assertEqual(instruction.count('输出契约JSON Schema：'),1)
             self.assertEqual(json.loads(instruction.split('输出契约JSON Schema：',1)[1]),schema)
@@ -125,3 +126,22 @@ class Contracts(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(report['turns'][0]['checks']['delivery'])
         class Peer:last_failure={'stage':'plan','kind':'ModelError','contract':'plan_anchors','detail':'SIGNED_URL_CANARY'}
         self.assertEqual(peer_failure(Peer())['detail'],'unknown');self.assertNotIn('SIGNED_URL',json.dumps(peer_failure(Peer())))
+
+class QwenFlashContracts(Contracts):
+    model_name='qwen3.8-flash'
+
+    async def test_free_only_endpoint_rejection_stops_on_selected_model(self):
+        from backend.v2.voice import VoiceFault
+        calls=[]
+        def exhausted(request):
+            calls.append(json.loads(request.content))
+            return httpx.Response(403,json={'error':{'code':'AllocationQuota.FreeTierOnly'}})
+        async with httpx.AsyncClient(transport=httpx.MockTransport(exhausted)) as http:
+            speech=DashScope(http,workspace='synthetic',region='cn-beijing',key='synthetic',
+                             asr='fake',llm=self.model_name,tts='fake',voice='fake')
+            with self.assertRaises(VoiceFault) as result:
+                await UnifiedProviders(speech,DashScopeModel(speech)).endpoint('兔子',{})
+        self.assertEqual(result.exception.code,'quota')
+        self.assertEqual([c['model'] for c in calls],[self.model_name])
+        self.assertNotIn('modalities',calls[0])
+        self.assertNotIn('reasoning_effort',calls[0])

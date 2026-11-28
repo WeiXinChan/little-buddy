@@ -15,7 +15,7 @@ from backend.v2.review import ReviewDecision,QualityFault
 from backend.v2.images import DefaultImages
 from backend.v2.dynamic_images import ImageFailure
 from backend.v2.image_descriptions import MinimalDescription, compile_description, ImageAllowance, ExplicitImageRequest, explicit_request, catalogue_view, VOCAB
-from backend.v2.models import TEXT_MODELS, SCHEMA_MODELS, OMNI_TEXT_MODEL, UnsupportedTextModel
+from backend.v2.models import TEXT_MODELS, SCHEMA_MODELS, OMNI_TEXT_MODEL, QWEN_FLASH, UnsupportedTextModel
 from backend.v2.diagnostics import mark_contract,mark_contract_detail
 from backend.v2.story_rules import obeys_turn_limit,constraint_proposal,turn_limit,sentence_count
 from contextlib import asynccontextmanager
@@ -742,7 +742,7 @@ class DashScopeModel:
                 else:
                     self.usage_missing[name]+=1
             usage_recorded=True
-            if self.model==OMNI_TEXT_MODEL:
+            if self.model in (OMNI_TEXT_MODEL,QWEN_FLASH):
                 choice=result['choices'][0];message=choice['message']
                 if (choice.get('finish_reason')!='stop' or message.get('tool_calls') or message.get('refusal') or
                     message.get('role','assistant')!='assistant' or not isinstance(message.get('content'),str) or not message['content']):
