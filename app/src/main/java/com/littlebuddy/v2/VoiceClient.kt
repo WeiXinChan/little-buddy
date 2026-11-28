@@ -40,7 +40,8 @@ internal class VoiceClient(private val handler: Handler, private val status: (St
                            private val clarification: ()->ShortArray = { error("clarification asset unavailable") },
                            private val outputSlot:OutputSlot?=null,
                            private val failureClassified:(ServerFailure?)->Unit={},
-                           private val captureImport:Boolean=false) {
+                           private val captureImport:Boolean=false,
+                           private val transportRetired:(TransportRetirement)->Unit={}) {
     private var importingCapture=captureImport
     private var importWakeBoot:Long?=null
     fun beginCaptureImport(wakeBoot:Long){check(importingCapture && active && compatible && permitted());importWakeBoot=wakeBoot}
@@ -52,6 +53,9 @@ internal class VoiceClient(private val handler: Handler, private val status: (St
     val idleForCaptureRestart get()=active && compatible && !isAwake && !childBlocked && !managementPending &&
         managementState.mediaAllowed && !outputBusy && !player.suspended && player.binding==null && !quarantined && permitted()
     private var trustedServiceFailure=false
+    private var transportRetirement:TransportRetirement?=null
+    private fun mayRetireTransport()=active && compatible && requiredContract!=null && permitted() &&
+        !childBlocked && !managementPending && managementState.mediaAllowed && !quarantined
     private var serverScope:ManagementScope?=null
     private var deliveringSafety=false // handler-owned: an accepted safety event must still show text if stop fails
     val quarantined get() = player.quarantined || controlQuarantined
@@ -195,7 +199,7 @@ internal class VoiceClient(private val handler: Handler, private val status: (St
                 !address.contains('@') && !address.contains('?') && !address.contains('#'))
         require(token.matches(Regex("[a-zA-Z0-9]{32,256}")))
         PinDiagnostic.event(PinDiagnostic.Stage.WSS,PinDiagnostic.Reason.BEGIN)
-        active = true;endedByExpiry=false
+        active = true;endedByExpiry=false;transportRetirement=null
         epoch = 0; sequence = 0; helpScope.clear(); serverScope=null
         val request = Request.Builder().url(address).header("Authorization", "Bearer $token").build()
         socket = http.newWebSocket(request, object : WebSocketListener() {
@@ -221,11 +225,21 @@ internal class VoiceClient(private val handler: Handler, private val status: (St
                         PinDiagnostic.event(PinDiagnostic.Stage.WSS,PinDiagnostic.Reason.AUTH_DENIED)
                     else if(response!=null && response.code>=400)
                         PinDiagnostic.event(PinDiagnostic.Stage.WSS,PinDiagnostic.Reason.HTTP_FAILED)
+                    transportRetirement=TransportRetirement.admit(webSocket,socket,active && compatible && requiredContract!=null,mayRetireTransport(),error=t,httpResponse=response!=null)
                     fail("network")
                 } }
             }
+            override fun onClosing(webSocket:WebSocket,code:Int,reason:String) {
+                handler.post { if(socket===webSocket && active) {
+                    transportRetirement=TransportRetirement.admit(webSocket,socket,active && compatible && requiredContract!=null,mayRetireTransport(),closeCode=code)
+                    fail("closed")
+                } }
+            }
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
-                handler.post { if (socket === webSocket) fail("closed") }
+                handler.post { if (socket === webSocket && active) {
+                    transportRetirement=TransportRetirement.admit(webSocket,socket,active && compatible && requiredContract!=null,mayRetireTransport(),closeCode=code)
+                    fail("closed")
+                } }
             }
         })
     }
@@ -569,10 +583,11 @@ internal class VoiceClient(private val handler: Handler, private val status: (St
         send("stop", "intent" to intent) // Only after local native calls completed.
     }
     private fun fail(code: String,pumpStep:PinDiagnostic.PumpStep=PinDiagnostic.PumpStep.NONE) {
+        val retirement=transportRetirement?.takeIf{it.belongsTo(socket) && code in setOf("network","closed") && mayRetireTransport()}
         PinDiagnostic.runtime(PinDiagnostic.RuntimeEvent(PinDiagnostic.RuntimeStage.CLIENT_FAIL,diagnosticScope,
             source=PinDiagnostic.failSource(code),wire=if(code=="protocol" || code.startsWith("server_"))wireKind else PinDiagnostic.WireKind.NONE,
             point=if(code=="protocol" || code.startsWith("server_"))wirePoint else PinDiagnostic.WirePoint.NONE,pump=pumpStep,
-            recoveryEligible=trustedServiceFailure && ServerFailure.entries.any{it.localCode==code && it.wakeRecoveryCandidate}))
+            recoveryEligible=retirement!=null || (trustedServiceFailure && ServerFailure.entries.any{it.localCode==code && it.wakeRecoveryCandidate})))
         PinDiagnostic.event(PinDiagnostic.Stage.PROTOCOL,when(code) {
             "incompatible"->PinDiagnostic.Reason.INCOMPATIBLE
             "closed"->PinDiagnostic.Reason.CLOSED
@@ -583,7 +598,7 @@ internal class VoiceClient(private val handler: Handler, private val status: (St
         val pending=childBlocked
         if (pending && code!="expired") controlQuarantined=true
         val service=ServerFailure.entries.firstOrNull{it.localCode==code}
-        close();failureClassified(if(service?.wakeRecoveryCandidate==true && !trustedServiceFailure)null else service);trustedServiceFailure=false; if (pending) managed(ManagementState.Phase.DEAD); status(code)
+        close();if(retirement!=null)transportRetired(retirement);failureClassified(if(service?.wakeRecoveryCandidate==true && !trustedServiceFailure)null else service);trustedServiceFailure=false; if (pending) managed(ManagementState.Phase.DEAD); status(code)
         if (!deliveringSafety) failed()
     }
     fun close() {
@@ -591,6 +606,7 @@ internal class VoiceClient(private val handler: Handler, private val status: (St
         phases?.clear()
         managementState.close(); entryGate.clear(); childVolume.clear(); childBlocked=true; managementPending=false
         images?.clear()
+        transportRetirement=null
         active = false; isAwake = false; outputBusy = false; helpScope.clear(); serverScope=null
         player.stop(); ackIdentity = null; hideImage()
         handler.removeCallbacks(pump); handler.removeCallbacks(heartbeat)

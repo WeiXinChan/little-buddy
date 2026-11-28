@@ -412,6 +412,7 @@ class V2VoiceActivity : Activity() {
             var lastLog: com.littlebuddy.v2.feedback.LogStage?=null
             var lastFailure=PinDiagnostic.Reason.OTHER_ERROR
             var serverFailure:ServerFailure?=null
+            var transportRetired=false
             val client = VoiceClient(owner, statusCallback@ { status ->
                 if(ticket!=transportRevision || !foreground || !focused)return@statusCallback
                 lastFailure=when(status) {
@@ -433,7 +434,7 @@ class V2VoiceActivity : Activity() {
                     else -> "连接暂不可用。"
                 }
                 if (status == "listening" && voice?.isAwake == true) budget?.begin()
-            }, { images?.inputChanged() }, { _, _ -> error("unsupported visual effect") }, { runOnUiThread { if (ticket == transportRevision) showTechnicalFailure(lastFailure,(recoveryGrant==null || !recovery.hasEpisode()) && serverFailure?.wakeRecoveryCandidate==true) } },
+            }, { images?.inputChanged() }, { _, _ -> error("unsupported visual effect") }, { runOnUiThread { if (ticket == transportRevision) showTechnicalFailure(lastFailure,(recoveryGrant==null || !recovery.hasEpisode()) && (serverFailure?.wakeRecoveryCandidate==true || transportRetired)) } },
                 playbackSettings = settings,
                 localHelp = { runOnUiThread { if (ticket == transportRevision) showLocalHelp() } },
                 management = { entry -> runOnUiThread { if (ticket == transportRevision) requestParentManagement(entry) } },
@@ -448,7 +449,7 @@ class V2VoiceActivity : Activity() {
                             eyes(); resumeConfigured() } }
                 } } }, requiredContract=ReleaseCompatibility.CONTRACT,
                 clarification={com.littlebuddy.v2.ClarificationAsset.load(assets)},
-                outputSlot=outputSlot,captureImport=recoveryGrant!=null,failureClassified={serverFailure=it},
+                outputSlot=outputSlot,captureImport=recoveryGrant!=null,failureClassified={serverFailure=it},transportRetired={transportRetired=true},
                 http=http, closeTransport={ ssh?.close() }, diagnosticScope=diagnosticScope(ticket,0), actualOutput={playing->
                     if(playing && foreground && focused && ticket==transportRevision && lastLog!=com.littlebuddy.v2.feedback.LogStage.PLAY) {
                         lastLog=com.littlebuddy.v2.feedback.LogStage.PLAY

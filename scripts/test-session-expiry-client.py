@@ -22,7 +22,7 @@ async def run():
  with tempfile.TemporaryDirectory(dir=ROOT,prefix='expiry-tls-') as folder:
   out=Path(folder);ports=ROOT/'scripts/testing/media'
   owner_port=out/'OwnerPorts.kt';owner_port.write_text((ports/'OwnerPorts.kt').read_text().replace('executor.execute(r);return true','executor.execute{try{r.run()}catch(t:Throwable){t.printStackTrace();throw t}};return true'))
-  sources=[owner_port]+[ports/(n+'.kt') for n in ['Base64Port','JsonPort','MediaPorts']]+[ROOT/'scripts/testing/session-expiry/RealExpiryClient.kt',ROOT/'app/src/main/java/com/littlebuddy/v2/VoiceClient.kt']
+  sources=[owner_port]+[ports/(n+'.kt') for n in ['Base64Port','JsonPort','MediaPorts']]+[ROOT/'scripts/testing/session-expiry/RealExpiryClient.kt',ROOT/'app/src/main/java/com/littlebuddy/v2/VoiceClient.kt',ROOT/'app/src/main/java/com/littlebuddy/v2/TransportRetirement.kt']
   if '--negative-stale' in os.sys.argv:
    mutant=out/'SessionTermination.kt'
    mutant.write_text((ROOT/'app/src/main/java/com/littlebuddy/v2/SessionTermination.kt').read_text().replace('!blocked && currentScope &&','!blocked &&'))
