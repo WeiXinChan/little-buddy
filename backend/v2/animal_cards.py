@@ -27,6 +27,16 @@ NAMES = {'小兔子':'兔子', **{c.answer:c.answer for c in CARDS}}
 GUESS = re.compile(r'(?:我猜是|我猜|是)?('+'|'.join(map(re.escape,NAMES))+')')
 
 
+def complete_opening(text, session):
+    """Only an explicit group invitation with a closing particle, in ordinary chat."""
+    word=text.strip()
+    if word and word[-1] in '。.!！?？':word=word[:-1]
+    return (not session.private_mode and not session.management_paused and
+            session.game.get('mode') in (None,'chat') and not session.secrets and
+            word.startswith(('我们','咱们')) and word.endswith(('吧','好吗')) and
+            OPEN.fullmatch(word) is not None)
+
+
 def propose(text, session, owner):
     if not isinstance(text,str) or session.private_mode or session.management_paused:return None
     # Match the entire utterance. Question punctuation is accepted for game
