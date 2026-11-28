@@ -25,6 +25,23 @@ class Controls(unittest.TestCase):
         self.assertEqual(metadata('PRIVATE_STAGE',error),dict(stage='unknown',kind='unknown',contract='unknown'))
         error=mark_contract_detail(mark_contract(ModelError('PRIVATE'),'plan_anchors'),'anchor_index_type')
         self.assertEqual(metadata('plan',error),dict(stage='plan',kind='ModelError',contract='plan_anchors',detail='anchor_index_type'))
+    def test_safety_reason_is_allowlisted_at_both_boundaries(self):
+        from backend.v2.safety import SafetyFault
+        rows = []
+        peer = self.peer()
+        FailureWindow(rows.append).attach(peer)
+        op = Operation(peer, 0, 0)
+        for reason in ('content_blocked', 'review_unavailable'):
+            record(peer, op, 'safety', SafetyFault(reason))
+        error = SafetyFault('content_blocked')
+        error.reason = 'PRIVATE_PROVIDER_BODY'
+        self.assertEqual(metadata('safety', error)['safety_reason'], 'unknown')
+        peer.failure_observer.record(peer, op, dict(kind='SafetyFault', safety_reason=error.reason))
+        record(peer, op, 'safety', RuntimeError('PRIVATE_PROVIDER_BODY'))
+        self.assertEqual([row.get('safety_reason') for row in rows],
+                         ['content_blocked', 'review_unavailable', 'unknown', None])
+        self.assertNotIn('PRIVATE', json.dumps(rows))
+
     def test_peer_record_and_time_limits_are_shared_not_renewed(self):
         clock=protocol.Clock();rows=[];window=FailureWindow(rows.append,clock=clock)
         for _ in range(6):

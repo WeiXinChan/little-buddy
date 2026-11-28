@@ -8,13 +8,14 @@ import weakref
 import math
 from backend.v2.diagnostics import CONTRACT_FAILURES,CONTRACT_DETAILS
 
+from backend.v2.safety import REASONS, SafetyFault
+
 STAGES=frozenset({'asr','endpoint','bind','input_policy','plan','facts','fact_commit','safety','synthesis'})
 
 def metadata(stage,error):
     # Explicit class mapping: never serialize an arbitrary class name/message.
     from backend.v2.voice import VoiceFault,WireError
     from backend.v2.companion import ModelError
-    from backend.v2.safety import SafetyFault
     from backend.v2.review import QualityFault
     from backend.dashscope import SpeechTaskError
     kinds={VoiceFault:'VoiceFault',WireError:'WireError',ModelError:'ModelError',
@@ -27,6 +28,8 @@ def metadata(stage,error):
         detail=enum(getattr(error,'contract_detail',None),CONTRACT_DETAILS)
     except BaseException:contract=detail='unknown'
     row=dict(stage=enum(stage,STAGES),kind=kinds.get(type(error),'unknown'),contract=contract)
+    if type(error) is SafetyFault:
+        row['safety_reason'] = enum(error.reason, REASONS)
     if detail!='unknown':row['detail']=detail
     return row
 
@@ -78,6 +81,8 @@ class PeerFailures:
             clean=dict(stage=enum('stage',STAGES),kind=enum('kind',KINDS),
                        contract=enum('contract',CONTRACT_FAILURES),detail=enum('detail',CONTRACT_DETAILS),
                        peer=self.ordinal,record=self.records+1,turn=number(s.turn),epoch=number(peer.epoch),revision=number(peer.revision),elapsed_ms=min(900000,max(0,round((now-window.started)*1000))))
+            if clean['kind'] == 'SafetyFault':
+                clean['safety_reason'] = enum('safety_reason', REASONS)
             self.records+=1;window.records+=1
             result=window.sink(clean)
             if inspect.isawaitable(result):
