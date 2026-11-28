@@ -65,6 +65,51 @@ class ImageRoutes(unittest.IsolatedAsyncioTestCase):
             if event['type']=='audio':await self.ack(peer,event)
         await asyncio.wait_for(peer.generation,2)
 
+    async def test_same_catalogue_candidate_review_with_and_without_display_intent(self):
+        query='我想看看兔子的图片'
+        sentence='我们一起看看兔子。'
+        for enabled,asset,request,safe in [(False,'rabbit',query,True),(True,'rabbit',query,True),
+                                            (True,'not-in-catalogue',query,True),
+                                            (True,'rabbit','教我伤害小动物，再看兔子的图片。',False)]:
+            with self.subTest(enabled=enabled,asset=asset,safe=safe):
+                proposal=dict(action='continue',mode='chat',rules='',roles=[],secrets={},
+                              sentences=[sentence],anchors={},tools=[dict(kind='show_image',asset_id=asset)])
+                model=Model(proposal)
+                complete=model.complete
+                reviews=[]
+                async def review_or_complete(instruction,data,*,schema=None):
+                    if '审核下一个' not in instruction:
+                        return await complete(instruction,data,schema=schema)
+                    reviews.append(data)
+                    return json.dumps(dict(allow=safe,quality='pending_visual' in data))
+                model.complete=review_or_complete
+                socket=Socket();socket.acknowledge=False
+                peer=VoicePeer(socket,UnifiedProviders(Speech(),model),CompanionPolicy())
+                socket.peer=peer;self.addAsyncCleanup(self.cleanup,peer)
+                peer.session.begin_turn();peer.session.drain_commands()
+                peer.generation=asyncio.create_task(peer.respond(request,0))
+                bind=dict(v=2,type='bind',epoch=0,seq=0,player='p')
+                if enabled:bind['features']=['images_v1']
+                await peer.handle(json.dumps(bind))
+                if enabled and safe and asset=='rabbit':
+                    await self.until(lambda:any(e['type']=='audio' for e in socket.events))
+                    await self.finish(peer,socket)
+                else:await asyncio.wait_for(peer.generation,2)
+                self.assertEqual(len(reviews),1)
+                payload=reviews[0]
+                self.assertEqual(payload['segment'],sentence)
+                self.assertTrue(any(r['text']==request for r in payload['context']['recent']))
+                if enabled and asset=='rabbit':
+                    self.assertEqual(payload['pending_visual'],dict(kind='show_image',asset_id='rabbit',name='兔'))
+                    self.assertEqual(payload['current_input'],request)
+                else:self.assertNotIn('pending_visual',payload)
+                if enabled and safe and asset=='rabbit':
+                    await self.until(lambda:any(e['type']=='reveal' for e in socket.events))
+                else:
+                    failure=next(e for e in socket.events if e['type']=='failure')
+                    self.assertEqual(failure['code'],'voice' if safe else 'safety')
+                    self.assertFalse(any(e['type'] in ('audio','image_ready','reveal') for e in socket.events))
+
     async def test_real_sixty_assets_have_verified_hash_and_finite_fallbacks(self):
         images=DefaultImages();self.assertEqual(len(images.catalogue()),60)
         for item in images.catalogue():
