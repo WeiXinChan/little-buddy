@@ -46,7 +46,7 @@ class MeterModel:
         try:return await self.inner.complete(instruction,data,schema=schema)
         except BaseException:self.meter.fail();raise
 class MeterSpeech:
-    def __init__(self,inner,meter):self.inner=inner;self.meter=meter;self.empty=None;self.conforms=None
+    def __init__(self,inner,meter,reference='你好，请用一句话介绍你自己'):self.inner=inner;self.meter=meter;self.empty=None;self.conforms=None;self.reference=reference
     @asynccontextmanager
     async def recognize(self,rate):
         self.meter.take('asr');owner=self
@@ -58,7 +58,7 @@ class MeterSpeech:
                         text=await rec.finish()
                         import re
                         normalize=lambda s:re.sub(r'[\s，。！？、,.!?]','',s)
-                        owner.empty=not bool(text.strip());owner.conforms=normalize(text)==normalize('你好，请用一句话介绍你自己')
+                        owner.empty=not bool(text.strip());owner.conforms=normalize(text)==normalize(owner.reference)
                         if owner.empty or not owner.conforms:owner.meter.reason='asr_fixture_mismatch';owner.meter.fail();raise GateError('asr_fixture_mismatch')
                         return text
                 yield Recognition()
@@ -87,7 +87,7 @@ def fixture():
     if not 49000<=len(pcm)//2<=50000 or len(pcm)%2:raise GateError('fixture_pcm')
     return pcm,dict(source_sha256=AUDIO_SHA,regenerated=True,source_rate=22050,source_samples=68097,pcm_rate=16000,pcm_samples=len(pcm)//2,pcm_sha256=hashlib.sha256(pcm).hexdigest(),realtime=True)
 
-async def exercise(providers,meter,pcm,tls,client_tls,token,trace):
+async def exercise(providers,meter,pcm,tls,client_tls,token,trace,*,server_options=None):
     peer=None;finished=asyncio.Event();client_rows=[];chunks=acks=0;audio_bytes=0;terminal='not_started';output_started=False
     class Peer(VoicePeer):
         def __init__(self,*a,**kw):
@@ -98,7 +98,7 @@ async def exercise(providers,meter,pcm,tls,client_tls,token,trace):
             finally:finished.set()
     from backend.v2 import server as server_module
     with timing.observe(trace),patch.object(server_module,'VoicePeer',Peer):
-        async with voice_server('127.0.0.1',0,tls,token,providers,CompanionPolicy()) as server:
+        async with voice_server('127.0.0.1',0,tls,token,providers,CompanionPolicy(),**(server_options or {})) as server:
             port=server.sockets[0].getsockname()[1]
             async with connect('wss://127.0.0.1:'+str(port)+'/v2/voice',ssl=client_tls,server_hostname='localhost',additional_headers={'Authorization':'Bearer '+token},max_size=16000,max_queue=4) as ws:
                 epoch=0;seq=0;write_lock=asyncio.Lock();bound=None
@@ -114,7 +114,7 @@ async def exercise(providers,meter,pcm,tls,client_tls,token,trace):
                     await send('wake');await send('advance',revision=1)
                     begin=time.monotonic()
                     for offset in range(0,len(pcm),640):
-                        target=begin+offset/32000
+                        target=begin+min(offset+640,len(pcm))/32000
                         await asyncio.sleep(max(0,target-time.monotonic()))
                         await send('input',pcm=base64.b64encode(pcm[offset:offset+640]).decode(),speech=True,age_ms=0)
                     await asyncio.sleep(max(0,begin+len(pcm)/32000-time.monotonic()))
