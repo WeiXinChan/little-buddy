@@ -10,6 +10,8 @@ class PlaybackTest {
         var failStop = false
         var failRelease = false
         val calls = mutableListOf<String>()
+        val endings=mutableListOf<TrackEndReason>()
+        override fun ending(reason:TrackEndReason){endings.add(reason)}
         override val head get() = position
         override fun write(pcm: ShortArray, offset: Int): Int { writes += pcm.size-offset; return pcm.size-offset }
         override fun play() { calls += "play" }
@@ -79,6 +81,8 @@ class PlaybackTest {
     }
     @Test fun suspiciousSoundPausesAndOnlyConfirmedNoiseResumes() {
         val calls = mutableListOf<String>()
+        val endings=mutableListOf<TrackEndReason>()
+        override fun ending(reason:TrackEndReason){endings.add(reason)}
         val turns = Turns(object : TurnActions {
             override fun suspendOutput() { calls += "pause" }
             override fun stopLocallyAndRevoke() { calls += "stop" }
@@ -93,4 +97,26 @@ class PlaybackTest {
         calls.clear(); turns.voiceCandidate(); turns.decide(Meaning.CONFIRMED_NOISE)
         assertEquals(listOf("pause", "listen", "resume"), calls)
     }
+    @Test fun resumedHeadOffsetsOnlyRealNativeProgressAndNormalBindResetsBase() {
+        val native=Native();val acks=mutableListOf<PlaybackAck>();val player=Playback({native},{0},acks::add)
+        player.bind(binding,720);val tail=AudioPacket(binding,"tail",720,960,ShortArray(240){2});player.enqueue(tail);player.tick()
+        assertEquals(720L,acks.last().head);assertFalse(acks.last().completed)
+        native.position=100;player.tick();assertEquals(820L,acks.last().head)
+        native.position=240;player.tick();assertEquals(960L,acks.last().head);assertTrue(acks.last().completed)
+        assertTrue(tail.pcm.all{it==0.toShort()});player.completed(960);player.stop();assertEquals(TrackEndReason.NATURAL,native.endings.last())
+        native.position=0;player.bind(binding.copy(epoch=2));player.enqueue(packet(binding.copy(epoch=2)));player.tick()
+        assertEquals(0L,acks.last().head);player.stop()
+    }
+    @Test fun freezeDistinguishesUnacknowledgedPhysicalProgressAndAlwaysCleansTail() {
+        val native=Native();val player=Playback({native},{0},{})
+        player.bind(binding);val data=packet();player.enqueue(data);player.tick();native.position=20;player.tick()
+        native.position=30;assertEquals(30L,player.freezeContinuationHead());assertEquals(20L,player.nativeProof().observedHead)
+        player.stop(TrackEndReason.RECONNECT);assertTrue(data.pcm.all{it==0.toShort()});assertEquals(TrackEndReason.RECONNECT,native.endings.last())
+    }
+    @Test fun prematureReplyEndCannotLabelAnInterruptedTrackNatural() {
+        val native=Native();val player=Playback({native},{0},{})
+        player.bind(binding);player.enqueue(packet());player.tick();player.completed(100);player.stop()
+        assertEquals(TrackEndReason.CANCELLED,native.endings.single())
+    }
+
 }

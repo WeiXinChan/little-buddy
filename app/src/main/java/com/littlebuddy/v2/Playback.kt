@@ -1,6 +1,8 @@
 package com.littlebuddy.v2
 
 /** All coordinates count mono 24kHz PCM frames, never bytes or wall time. */
+internal enum class TrackEndReason { NONE, NATURAL, CANCELLED, RECONNECT, FAILURE, CONSTRUCTION_FAILURE }
+
 internal interface TrackPort {
     val head: Long
     fun write(pcm: ShortArray, offset: Int): Int
@@ -10,6 +12,7 @@ internal interface TrackPort {
     fun mute()
     fun flush()
     fun stop()
+    fun ending(reason:TrackEndReason) {}
     fun release()
 }
 
@@ -30,6 +33,7 @@ internal class Playback(private val factory: () -> TrackPort, private val now: (
     private data class Local(val ticket:Long,val pcm:ShortArray,val deadline:Long,
         val head:()->Unit,val finished:()->Unit,val cancelled:()->Unit,val allowed:()->Boolean,var offset:Int=0,var progressed:Boolean=false)
     private var local:Local?=null
+    private var naturalCompleted=false
     private var stopping=false
     val localActive get()=local!=null
     val hasPending get() = queue.isNotEmpty() || local!=null
@@ -41,8 +45,9 @@ internal class Playback(private val factory: () -> TrackPort, private val now: (
             require(pcm.size in 240..144000) // mono24k, at most6s; no arbitrary path or duration
         } catch(error:Throwable){pcm.fill(0);throw error} // never stop another purpose on rejected acquisition
         try {
+            naturalCompleted=false
             local=Local(ticket,pcm,now()+10000,onHead,onFinished,onCancelled,allowed)
-            track=factory(); written=0;head=0;started=false;progress=now()
+            track=factory(); nativeBase=0;written=0;head=0;started=false;progress=now()
         } catch(error:Throwable) {pcm.fill(0);stop();throw error}
     }
     private fun localAllowed(value:Local):Boolean {
@@ -63,7 +68,7 @@ internal class Playback(private val factory: () -> TrackPort, private val now: (
         if(value.offset==value.pcm.size && position==value.pcm.size.toLong()) {
             local=null // revoke before fallible release or callback
             value.pcm.fill(0)
-            val proof=stop()
+            val proof=stop(TrackEndReason.NATURAL)
             check(proof.stopped && proof.released)
             value.finished();return
         }
@@ -82,6 +87,7 @@ internal class Playback(private val factory: () -> TrackPort, private val now: (
     var suspended = false; private set
     private var track: TrackPort? = null
     private val queue = ArrayDeque<AudioPacket>()
+    private var nativeBase = 0L
     private var written = 0L
     private var head = 0L
     private var progress = 0L
@@ -92,13 +98,15 @@ internal class Playback(private val factory: () -> TrackPort, private val now: (
     private var started = false
     private var reported = -1L
 
-    fun bind(value: Binding) {
+    fun bind(value: Binding,initialHead:Long=0) {
+        require(initialHead in 0..Int.MAX_VALUE.toLong())
         check(!stopping && !quarantined && binding == null && track == null && local==null)
         reportOutput(false)
         val native = factory()
         track = native
         binding = value
-        written = 0; head = 0; reported = -1; started = false; progress = now()
+        naturalCompleted=false
+        nativeBase=initialHead; written = initialHead; head = initialHead; reported = -1; started = false; progress = now()
     }
 
     fun enqueue(packet: AudioPacket): Boolean {
@@ -118,7 +126,9 @@ internal class Playback(private val factory: () -> TrackPort, private val now: (
             // Reject an expired owner tick before reading a late native head, writing
             // samples or acknowledging anything. The old deadline is authoritative.
             if (queue.isNotEmpty()) check(now() - progress < 60_000)
-            val position = native.head
+            val rawPosition=native.head
+            check(rawPosition>=0 && rawPosition<=Int.MAX_VALUE.toLong()-nativeBase)
+            val position = nativeBase+rawPosition
             if (queue.isNotEmpty()) check(now() - progress < 60_000)
             // A native counter reset/wrap or impossible head invalidates the stream.
             check(position >= head && position <= written)
@@ -160,7 +170,7 @@ internal class Playback(private val factory: () -> TrackPort, private val now: (
             // Writes, duplicate ACKs, network pings and pauses never renew this clock.
             if (queue.isNotEmpty()) check(now() - progress < 60_000)
         } catch (failure: Throwable) {
-            stop()
+            stop(TrackEndReason.FAILURE)
             throw failure
         }
     }
@@ -172,10 +182,27 @@ internal class Playback(private val factory: () -> TrackPort, private val now: (
         track?.let { check(it.setVolume(percent)) }
     }
 
+    /** Stop physical advancement before comparing the native head with the already sent ACK.
+     * Caller MUST run stop() even when this accessor throws or the result is rejected. */
+    fun freezeContinuationHead():Long {
+        check(binding!=null && local==null && !suspended && !quarantined)
+        val native=checkNotNull(track)
+        native.mute();native.pause()
+        val raw=native.head;check(raw>=0 && raw<=Int.MAX_VALUE.toLong()-nativeBase)
+        val actual=nativeBase+raw;check(actual>=head && actual<=written)
+        suspended=true
+        return actual
+    }
+
     fun suspendOutput() { reportOutput(false); track?.pause(); suspended = true }
     fun resumeConfirmedNoise() { check(suspended); track?.play(); suspended = false }
 
-    fun stop(): StopResult {
+    /** Classification only; no media stop, ACK, timer renewal or context mutation. */
+    fun completed(headEnd:Long) {
+        if(binding!=null && local==null && !suspended && queue.isEmpty() && head==written && headEnd==head)naturalCompleted=true
+    }
+    fun stop():StopResult=stop(if(naturalCompleted)TrackEndReason.NATURAL else TrackEndReason.CANCELLED)
+    fun stop(reason:TrackEndReason): StopResult {
         if(stopping)return StopResult(false,false) // no reentrant acquisition during cleanup/notification
         stopping=true
         val retiredLocal=local
@@ -191,6 +218,7 @@ internal class Playback(private val factory: () -> TrackPort, private val now: (
             var released=!quarantined
             if(native!=null) {
                 stopped=true;released=true
+                try{native.ending(reason)}catch(_:Throwable){} // Diagnostics can never skip actual cleanup.
                 // No observer executes before all independent native cleanup attempts.
                 for(action in listOf<()->Unit>(native::mute,native::pause,native::flush,native::stop)) {
                     try{action()}catch(_:Exception){stopped=false}
