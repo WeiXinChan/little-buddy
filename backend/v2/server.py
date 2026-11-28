@@ -14,6 +14,7 @@ def voice_server(host, port, tls, token, providers, policy, *, expires_at=None, 
         raise ValueError('TLS and random device credential required')
     active = False
     link = None
+    handshaking = False
     logger = logging.Logger('little_buddy.v2')
     logger.addHandler(logging.NullHandler())
 
@@ -26,7 +27,7 @@ def voice_server(host, port, tls, token, providers, policy, *, expires_at=None, 
             return socket.respond(HTTPStatus.UNAUTHORIZED, 'unauthorized\n')
 
     async def handler(socket):
-        nonlocal active,link
+        nonlocal active,link,handshaking
         if socket.request.path == '/v2/feedback':
             try:
                 if expires_at is None:await feedback.run(socket)
@@ -37,14 +38,19 @@ def voice_server(host, port, tls, token, providers, policy, *, expires_at=None, 
             return
         modes=socket.request.headers.get_all('X-R11')
         if modes in (['resume'],['resume2']) and continuation:
+            if handshaking or link is None:
+                await socket.close(1008,'continuation closed')
+                return
+            current=link
+            handshaking=True
             try:
-                async with asyncio.timeout(1):
-                    current=link
-                    raw=await socket.recv()
-                    ok=(current is not None and current.version==(2 if modes==['resume2'] else 1)
-                        and (expires_at is None or clock()<expires_at) and await current.resume(socket,raw))
+                try:
+                    async with asyncio.timeout(1):
+                        raw=await socket.recv()
+                        ok=(current is link and current.version==(2 if modes==['resume2'] else 1)
+                            and (expires_at is None or clock()<expires_at) and await current.resume(socket,raw))
+                finally:handshaking=False
                 if ok:await socket.wait_closed()
-            except Exception:pass
             finally:await socket.close(1008,'continuation closed')
             return
         if modes and modes not in (['offer'],['offer2']):
@@ -61,7 +67,9 @@ def voice_server(host, port, tls, token, providers, policy, *, expires_at=None, 
         if stream_asr:options['stream_asr']=True
         link = Continuation(socket,2 if modes==['offer2'] else 1) if continuation and modes in (['offer'],['offer2']) else None
         peer = VoicePeer(link or socket, providers, policy, **options)
-        if link is not None:link.peer=peer
+        if link is not None:
+            link.peer=peer
+            peer.continuation=link
         if failure_observation is not None:
             try:failure_observation.attach(peer)
             except BaseException:pass

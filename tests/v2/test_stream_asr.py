@@ -317,7 +317,8 @@ class StreamTests(unittest.IsolatedAsyncioTestCase):
             def __init__(self,*args,**kwargs):flags.append(kwargs)
             async def run(self):pass
         def serving(handler,*args,**kwargs):captured.append(handler);return object()
-        socket=SimpleNamespace(request=SimpleNamespace(path='/v2/voice'))
+        from websockets.datastructures import Headers
+        socket=SimpleNamespace(request=SimpleNamespace(path='/v2/voice',headers=Headers()))
         with patch.object(server,'VoicePeer',Peer),patch.object(server,'serve',serving):
             for flag in (False,True):
                 server.voice_server('127.0.0.1',0,object(),'A'*32,self.port,CompanionPolicy(),stream_asr=flag)

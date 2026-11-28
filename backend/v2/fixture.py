@@ -50,7 +50,8 @@ async def main(args):
     tls.minimum_version = ssl.TLSVersion.TLSv1_2
     tls.load_cert_chain(args.cert, args.key)
     token = Path(args.token_file).read_text().strip()
-    async with voice_server('127.0.0.1', args.port, tls, token, SyntheticProviders(), SyntheticPolicy()):
+    async with voice_server('127.0.0.1', args.port, tls, token, SyntheticProviders(), SyntheticPolicy(),
+                            continuation=getattr(args,'r11_continuation',False)):
         await asyncio.Event().wait()
 
 
@@ -59,5 +60,6 @@ if __name__ == '__main__':
     parser.add_argument('--cert', required=True)
     parser.add_argument('--key', required=True)
     parser.add_argument('--token-file', required=True)
+    parser.add_argument('--r11-continuation',action='store_true',help='Offer R11 on this isolated synthetic endpoint')
     parser.add_argument('--port', type=int, default=19482)
     asyncio.run(main(parser.parse_args()))

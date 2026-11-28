@@ -23,6 +23,7 @@ class Continuation:
         self.attached = asyncio.Event()
         self.attached.set()
         self.dead = False
+        self.resumed_request = None
         self.packets = {}  # subset of Session.pending, <=4 frames of <=4800 bytes
 
     def request_key(self):
@@ -65,6 +66,7 @@ class Continuation:
         self.phase=phase
         self.owner=self.scope()
         prior=self.deadline if self.deadline_key==self.request_key() else original
+        if self.deadline_key!=self.request_key():self.ticket=None
         self.deadline_key=self.request_key()
         self.deadline=min(prior,original,s.expires,s.heartbeat_deadline)
         if s.deadline and phase in ('open','bound'):self.deadline=min(self.deadline,s.deadline)
@@ -104,6 +106,13 @@ class Continuation:
     def check_deadline(self):
         if (self.owner is not None and self.spent_request==self.request_key() and
                 self.peer.session.clock()>=self.deadline):raise ContinuationClosed()
+
+    def validate_event(self,event):
+        # A resumed logical request may finish the existing control sequence. It
+        # may never upload another snapshot to the operation already in flight.
+        if (self.resumed_request==self.request_key() and event['epoch']==self.peer.epoch
+                and event['type'] in ('input','probe','wake','wake_solo')):
+            raise ContinuationClosed()
 
     async def recv(self):
         try:
@@ -152,7 +161,12 @@ class Continuation:
         if self.socket is None:
             self.invalidate()
             raise ContinuationClosed()
-        await self.socket.send(json.dumps(e))
+        try:await self.socket.send(json.dumps(e))
+        except ConnectionClosedError as exc:
+            # A write can race the receiver observing the reset. The sole copy
+            # is still represented in Session.pending. Never re-run synthesis.
+            if (kind!='audio' or self.version!=2 or exc.rcvd is not None or exc.sent is not None
+                    or not self.ticket or not self.valid() or not self.replayable()):raise
 
     async def resume(self,socket,raw):
         if not isinstance(raw,str) or len(raw)>1024:return False
@@ -192,6 +206,7 @@ class Continuation:
                     cursor=pkt['end']
             if not self.valid():return False
             self.socket=socket
+            self.resumed_request=self.request_key()
             return True
         finally:self.attached.set()
 
