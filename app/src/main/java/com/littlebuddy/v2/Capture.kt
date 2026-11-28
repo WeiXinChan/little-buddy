@@ -189,8 +189,10 @@ internal class Capture(private val assets: AssetManager, private val owner: Hand
                 {!cancelled.get() && allowed()},{Thread.sleep(5)})
             diagnosticStage=PinDiagnostic.Stage.CAPTURE_READ
             PinDiagnostic.event(diagnosticStage,PinDiagnostic.Reason.READY)
-            while (!cancelled.get() && allowed()) {
-                diagnosticStage=PinDiagnostic.Stage.CAPTURE_CONSUMER;step=CaptureReadStep.CONSUMER_CHECK;operation=PinDiagnostic.CaptureOperation.NONE
+            while (!cancelled.get()) {
+                diagnosticStage=PinDiagnostic.Stage.CAPTURE_CONSUMER;step=CaptureReadStep.PERMISSION_CHECK;operation=PinDiagnostic.CaptureOperation.NONE
+                if(!allowed())break
+                step=CaptureReadStep.CONSUMER_CHECK
                 client.check()
                 diagnosticStage=PinDiagnostic.Stage.CAPTURE_CLOCK
                 step=CaptureReadStep.PRE_ROOM
