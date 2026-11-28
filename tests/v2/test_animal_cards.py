@@ -36,6 +36,21 @@ class AnimalCards(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(p.providers.spoken,[CARDS[0].clue,feedback,CARDS[1].clue]);self.assertFalse(p.providers.text_calls)
                 self.assertEqual(list(p.session.public),p.providers.spoken);self.assertEqual(p.session.secrets,{'answer':'大象'})
 
+    async def test_repeat_invitation_requires_an_acknowledged_owned_card(self):
+        p=self.peer()
+        await self.turn(p,OPEN)
+        owner=p.card_owner
+        self.assertIsNone(propose(OPEN,p.session,None))
+        self.assertIsNone(propose(OPEN,p.session,('another-session',*owner[1:])))
+        await self.turn(p,'兔子')
+        owner=p.card_owner
+        await self.turn(p,OPEN,ack=False)
+        self.assertEqual(p.card_owner,owner)
+        await self.turn(p,OPEN)
+        self.assertEqual(p.providers.spoken[-1],CARDS[1].clue)
+        self.assertEqual(p.session.secrets,{'answer':'大象'})
+        self.assertFalse(p.providers.text_calls)
+
     async def test_spoken_variants_and_rotation_after_ack(self):
         for start,guess in [('玩猜动物吧！','小兔子。'),('咱们来猜动物吧？','我猜是兔子！')]:
             p=self.peer();await self.turn(p,start);await self.turn(p,guess)
