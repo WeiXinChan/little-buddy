@@ -140,6 +140,7 @@ class Descriptions(unittest.IsolatedAsyncioTestCase):
             if peer.generation:tasks.add(peer.generation)
             if peer.visual_task:tasks.add(peer.visual_task)
         collect();peer.invalidate_visual()
+        peer.changed.set()  # Wake an ACK waiter so its closed operation can retire.
         if (peer.generation and not peer.generation.done() and not peer.generation.cancelling() and
             not any(not task.done() for task in peer.retired_tasks)):
             peer.generation.cancel()
