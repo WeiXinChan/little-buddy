@@ -27,7 +27,7 @@ class ConsumerBoundaryTest {
     {handoff!!.ready(client)},{},{},{}) .also{handoff=it} else custom
   AudioRecord.onReturn={_,calls->if(calls==totalCalls){revoked=true;handoff?.cancel();if(interrupt)Thread.currentThread().interrupt()}}
   val cap=Capture(AssetManager(),owner,port,{
-   if(permissionError && revoked && !permissionThrown){permissionChecks++;if(permissionChecks==2){permissionThrown=true;error("controlled permission check")}}
+   if(permissionError && revoked && !permissionThrown && Thread.currentThread().name=="v2-capture"){permissionChecks++;if(permissionChecks==2){permissionThrown=true;error("controlled permission check")}}
    !retire || !revoked
   },diagnosticScope=PinDiagnostic.Scope(1,3,8),
     currentScope={PinDiagnostic.Scope(1,4,if(retire)9 else 8)}){failures++}
