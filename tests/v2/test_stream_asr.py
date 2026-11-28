@@ -226,11 +226,14 @@ class StreamTests(unittest.IsolatedAsyncioTestCase):
             await self.send('wake');await self.send('advance',revision=self.peer.revision+1);await self.pcm()
             await self.spin(lambda:len(self.port.calls)>count and len(self.port.calls[-1]['pcm'])>0)
             call=self.port.calls[-1];p=self.peer
+            lease_task=p.raw_asr.task
             if change=='private':p.session.private_mode=not p.session.private_mode
             elif change=='session':p.session=Session(lambda:self.now)
             elif change=='connection':p.session.connection+=1
             else:p.epoch+=1
             await self.send('heartbeat');await self.spin(lambda:call['closed']);self.assertIsNone(p.raw_asr)
+            # Port cleanup can finish before its owning lease task exits.
+            await self.spin(lease_task.done)
             self.assertEqual(call['finish'],0);p.clear_capture()
     async def test_expired_deadline_monitor_revokes_and_no_renew(self):
         await self.begin();await self.spin(lambda:bool(self.port.calls));deadline=self.peer.input_budget.deadline
