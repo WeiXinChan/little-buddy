@@ -87,7 +87,7 @@ def fixture():
     if not 49000<=len(pcm)//2<=50000 or len(pcm)%2:raise GateError('fixture_pcm')
     return pcm,dict(source_sha256=AUDIO_SHA,regenerated=True,source_rate=22050,source_samples=68097,pcm_rate=16000,pcm_samples=len(pcm)//2,pcm_sha256=hashlib.sha256(pcm).hexdigest(),realtime=True)
 
-async def exercise(providers,meter,pcm,tls,client_tls,token,trace):
+async def exercise(providers,meter,pcm,tls,client_tls,token,trace,*,bind_fields=None,observe_wire=None):
     peer=None;finished=asyncio.Event();client_rows=[];chunks=acks=0;audio_bytes=0;terminal='not_started';output_started=False
     class Peer(VoicePeer):
         def __init__(self,*a,**kw):
@@ -122,6 +122,7 @@ async def exercise(providers,meter,pcm,tls,client_tls,token,trace):
                     await asyncio.sleep(.3);await send('probe',revision=1)
                     async for raw in ws:
                         e=json.loads(raw);kind=e['type']
+                        if observe_wire:observe_wire(e)
                         if kind=='endpoint':
                             if e['completion']!='complete':terminal='endpoint_not_complete';meter.fail();break
                             await asyncio.sleep(max(0,input_end+1-time.monotonic()));await send('seal',revision=1)
@@ -130,7 +131,7 @@ async def exercise(providers,meter,pcm,tls,client_tls,token,trace):
                             async with write_lock:
                                 epoch+=1;seq=0
                                 await ws.send(json.dumps(dict(v=2,type='stop',epoch=epoch,seq=seq,intent=e['intent'])));seq+=1
-                        elif kind=='open':await send('bind',player='isolated-synthetic')
+                        elif kind=='open':await send('bind',player='isolated-synthetic',**(bind_fields or {}))
                         elif kind=='bound':bound=e
                         elif kind=='audio':
                             if not bound:raise GateError('audio_unbound')
@@ -141,8 +142,16 @@ async def exercise(providers,meter,pcm,tls,client_tls,token,trace):
                             await asyncio.sleep(len(data)/48000) # synthetic native playback pace, not acoustic output
                             identity=dict(bound['identity'],sequence=acks)
                             await send('ack',identity=identity,player=bound['player'],stream=bound['stream'],segment=e['segment'],head=e['end']);acks+=1
+                            if observe_wire:observe_wire(dict(e,type='synthetic_ack'))
                         elif kind=='failure':terminal='server_failure';meter.fail();break
-                        elif kind=='reply_end':terminal='reply_complete';break
+                        elif kind=='reply_end':
+                            terminal='reply_complete'
+                            if observe_wire and peer.visual_task and not peer.visual_task.done():
+                                await asyncio.wait_for(asyncio.shield(peer.visual_task),1.5)
+                            if observe_wire and peer.display_scope and not observe_wire(None):
+                                async with asyncio.timeout(1.5):
+                                    while not observe_wire(None):observe_wire(json.loads(await ws.recv()))
+                            break
                     await send('end')
                 finally:
                     hb.cancel();await asyncio.gather(hb,return_exceptions=True)
