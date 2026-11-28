@@ -16,6 +16,7 @@ async def run():
  runtime=[str(main),compiler[1],jar('com.squareup.okhttp3','okhttp','4.12.0'),jar('com.squareup.okio','okio-jvm','3.6.0'),jar('com.google.code.gson','gson','2.11.0'),os.environ['ANDROID_JAR']]
  # Compile the actual current VoiceClient source against the same Kotlin JSON ports.
  # Other production dependencies come from the matching normal Android compile.
+ print('WORKTREE_HANDOFF_SOURCE_SHA256',hashlib.sha256(Path(os.environ.get('HANDOFF_SOURCE',str(ROOT/'app/src/main/java/com/littlebuddy/v2/RecoveryHandoff.kt'))).read_bytes()).hexdigest(),flush=True)
  print('WORKTREE_RECOVERY_DRIVER_SHA256',hashlib.sha256((ROOT/'scripts/testing/recovery/RealRecoveryClient.kt').read_bytes()).hexdigest(),flush=True)
  print('WORKTREE_VOICECLIENT_SOURCE_SHA256',hashlib.sha256((ROOT/'app/src/main/java/com/littlebuddy/v2/VoiceClient.kt').read_bytes()).hexdigest(),flush=True)
  with tempfile.TemporaryDirectory(dir=ROOT,prefix='expiry-tls-') as folder:
@@ -37,12 +38,13 @@ async def run():
   media.write_text(media.read_text().replace('const val CHANNEL_OUT_MONO=1;','const val CHANNEL_IN_MONO=1;const val CHANNEL_OUT_MONO=1;'))
   owner_port.write_text(owner_port.read_text().replace('object SystemClock {@JvmField var now=100000L;@JvmStatic fun elapsedRealtime()=now;@JvmStatic fun advance(ms:Long){now+=ms}}', 'object SystemClock {@JvmField var realtime=true;@JvmField var manualNow=100000L;@JvmStatic fun elapsedRealtime()=if(realtime)System.nanoTime()/1_000_000 else manualNow;@JvmStatic fun uptimeMillis()=elapsedRealtime();@JvmStatic fun advance(ms:Long){manualNow+=ms}}'))
   sources += [ROOT/'app/src/main/java/com/littlebuddy/v2'/(n+'.kt') for n in ['Capture','CaptureSessionPort','RecoveryHandoff','RecoveryEpisode','CaptureUploads','RecorderLease','WakeSamples','NativeReadLedger','CaptureBootstrap','CaptureClockEnvelope','CaptureClockFailure','CaptureMonotonic','WakeOrigin','NativeEvidence']]
+  if os.environ.get('HANDOFF_SOURCE'):sources=[Path(os.environ['HANDOFF_SOURCE']) if p.name=='RecoveryHandoff.kt' else p for p in sources]
   subprocess.run(['java','-Xmx512m','-cp',os.pathsep.join(compiler),'org.jetbrains.kotlin.cli.jvm.K2JVMCompiler','-no-stdlib','-no-reflect','-jvm-target','17','-Xfriend-paths='+str(main),'-classpath',os.pathsep.join(runtime),'-d',str(out/'classes'),*map(str,sources)],check=True)
   subprocess.run(['openssl','req','-x509','-newkey','ec','-pkeyopt','ec_paramgen_curve:P-256','-nodes','-days','1','-subj','/CN=localhost','-addext','subjectAltName=DNS:localhost,IP:127.0.0.1','-keyout',str(out/'key'),'-out',str(out/'cert')],check=True,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
   subprocess.run(['keytool','-importcert','-noprompt','-alias','fixture','-file',str(out/'cert'),'-keystore',str(out/'trust.p12'),'-storetype','PKCS12','-storepass','fixture-only'],check=True,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
   tls=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER);tls.load_cert_chain(out/'cert',out/'key')
   selected=os.environ.get('RECOVERY_CASES','success,slow,stale_scope,quota,auth,timeout,timeout_slow,timeout_idle,timeout_stale,safety,unknown').split(',')
-  assert selected and set(selected)<=set(['success','slow','stale_scope','quota','auth','timeout','timeout_slow','timeout_idle','timeout_stale','safety','unknown'])
+  assert selected and set(selected)<=set(['success','slow','stale_scope','quota','auth','timeout','timeout_slow','timeout_idle','timeout_stale','safety','unknown','live_rewake'])
   for mode in selected:
    connections=[];wire=[]
    async def peer(ws):
@@ -58,6 +60,7 @@ async def run():
        if index==0 and mode=='timeout_idle':
         await asyncio.sleep(.05);await send('failure',code='timeout')
       elif kind=='wake' and index==0:pass
+      elif kind=='wake_solo' and index==1 and mode=='live_rewake':await send('open')
       elif kind=='advance':
        revision=event['revision']
       elif kind=='input':count+=1
@@ -65,7 +68,9 @@ async def run():
        if index==0:await send('failure',code=('timeout' if mode.startswith('timeout') else mode if mode in ('quota','auth','safety') else 'synthetic_unknown' if mode=='unknown' else 'voice'),**({'revision':9} if mode in ('stale_scope','timeout_stale') else {}))
        else:await send('endpoint',completion='complete')
       elif kind=='seal':await send('decision',meaning='new_turn',intent='fixture')
-      elif kind=='stop':epoch=event['epoch'];await send('open')
+      elif kind=='stop':
+       epoch=event['epoch']
+       if mode!='live_rewake' or event.get('intent'):await send('open')
       elif kind=='bind':
        player=event['player'];await send('bound',player=player,stream=1,identity=dict(session=session,turn=0))
        import base64
@@ -78,14 +83,14 @@ async def run():
     port=server.sockets[0].getsockname()[1]
     process=await asyncio.create_subprocess_exec('java','-Xmx256m','-Djavax.net.ssl.trustStore='+str(out/'trust.p12'),'-Djavax.net.ssl.trustStorePassword=fixture-only','-cp',os.pathsep.join([str(out/'classes'),*runtime]),'com.littlebuddy.v2.RealRecoveryClientKt',f'wss://localhost:{port}/v2/voice',mode)
     try:
-     code=await asyncio.wait_for(process.wait(),12)
+     code=await asyncio.wait_for(process.wait(),35 if mode=='live_rewake' else 12)
      if code:
       from collections import Counter
       print('RECOVERY_WIRE_COUNTS',Counter(wire),flush=True)
      assert code==0,mode
     finally:
      if process.returncode is None:process.kill();await process.wait()
-   assert len(connections)==(2 if mode in ('success','slow','timeout','timeout_slow') else 1),connections
+   assert len(connections)==(2 if mode in ('success','slow','timeout','timeout_slow','live_rewake') else 1),connections
    assert not any(i==0 and k=='ack' for i,k in wire),'failed generation ACK'
    print('RECOVERY_PEER',mode,'connections',len(connections),'PASS',flush=True)
 asyncio.run(run())

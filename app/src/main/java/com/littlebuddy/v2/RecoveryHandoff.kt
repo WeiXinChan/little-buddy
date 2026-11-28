@@ -1,6 +1,7 @@
 package com.littlebuddy.v2
 
-/** One real wake, one connect, one FIFO. No network/captured speech retention before wake.
+/** First real wake: one connect, one FIFO. LIVE delegates later wakes to the same client.
+ * No network/captured speech retention before the first wake.
  * Worker calls stage/check; owner calls wake/ready/drain. No lock is held across consumer/JNI. */
 internal class RecoveryHandoff(private val now:()->Long,private val post:(Runnable)->Boolean,
     private val allowed:()->Boolean,private val connect:(WakeBoundary)->Unit,
@@ -19,6 +20,10 @@ internal class RecoveryHandoff(private val now:()->Long,private val post:(Runnab
     private var inFlight:Item?=null
     private var failurePosted=false
     private var wakeDispatched=false
+    private data class LiveWake(val boundary:WakeBoundary,val target:VoiceClient,val idleSerial:Long)
+    private var liveWake:LiveWake?=null
+    private var lastWake:WakeBoundary?=null
+    private var lastWakeIdleSerial=-1L
     private val cueRevoked=java.util.concurrent.atomic.AtomicBoolean(false)
     val cuePermitted get()=!cueRevoked.get()
     override val idleSerial get()=if(state==State.LIVE)client?.idleSerial ?: 0 else 0
@@ -33,7 +38,7 @@ internal class RecoveryHandoff(private val now:()->Long,private val post:(Runnab
         return null
     }
     private fun validLocked()=state!=State.CANCELLED && violationLocked()==null
-    private fun clearLocked(){queue.forEach{it.pcm?.fill(0)};queue.clear();inFlight?.pcm?.fill(0);samples=inFlight?.pcm?.size ?: 0;state=State.CANCELLED;client=null}
+    private fun clearLocked(){liveWake=null;queue.forEach{it.pcm?.fill(0)};queue.clear();inFlight?.pcm?.fill(0);samples=inFlight?.pcm?.size ?: 0;state=State.CANCELLED;client=null}
     private fun reject(){
         val report=synchronized(this){
             if(state==State.CANCELLED)false else {
@@ -54,13 +59,38 @@ internal class RecoveryHandoff(private val now:()->Long,private val post:(Runnab
     override fun speechBeforeWake(){if(cueRevoked.compareAndSet(false,true))post(Runnable{if(allowed() && state!=State.CANCELLED)cancelCue()})}
     override fun stageWake(boundary:WakeBoundary){
         val accepted=synchronized(this){
-            if(state!=State.LOCAL || !validLocked())false else {
+            if(!validLocked())false else if(state==State.LOCAL) {
                 this.boundary=boundary;state=State.CONNECTING;true
-            }
+            } else if(state==State.LIVE) {
+                val target=client
+                val serial=target?.idleSerial ?: -1L
+                val previous=lastWake
+                val pending=liveWake
+                // A worker stages a capture boundary; only the owner may consume it.
+                // Duplicate/older stages cannot resurrect a previous idle generation.
+                if(target!=null && serial>lastWakeIdleSerial &&
+                    (previous==null || (boundary.boot>previous.boot && boundary.tail>previous.tail)) &&
+                    (pending==null || boundary.boot>=pending.boundary.boot))
+                    liveWake=LiveWake(boundary,target,serial)
+                true
+            } else false
         }
         if(!accepted)check()
     }
     override fun wake(boundary:WakeBoundary){
+        if(state==State.LIVE) {
+            if(!admitted())return
+            val staged=synchronized(this){
+                liveWake?.takeIf{it.boundary==boundary && client===it.target && it.target.idleSerial==it.idleSerial}?.also {
+                    liveWake=null;lastWake=boundary;lastWakeIdleSerial=it.idleSerial
+                }
+            }
+            // Do not hold the handoff lock across a consumer. VoiceClient also checks
+            // its active/permission scope and owns the ORIGINAL capture-time deadline.
+            if(staged!=null && admitted() && synchronized(this){state==State.LIVE && client===staged.target && staged.target.idleSerial==staged.idleSerial})
+                staged.target.wake(boundary.boot,boundary.tail,boundary.observed,boundary.relativeMs)
+            return
+        }
         val accepted=synchronized(this){if(state!=State.CONNECTING || wakeDispatched || this.boundary!=boundary)false else{wakeDispatched=true;true}}
         if(accepted){cueRevoked.set(true);if(synchronized(this){validLocked()}){cancelCue();connect(boundary)}else reject()}
     }
@@ -105,7 +135,7 @@ internal class RecoveryHandoff(private val now:()->Long,private val post:(Runnab
         }
         val b=synchronized(this){
             if(state!=State.CONNECTING || !validLocked())null else {
-                state=State.IMPORTING;client=value;boundary
+                state=State.IMPORTING;client=value;lastWake=boundary;lastWakeIdleSerial=value.idleSerial;boundary
             }
         } ?: run{reject();return false}
         value.beginCaptureImport(b.boot)

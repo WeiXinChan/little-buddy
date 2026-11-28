@@ -25,6 +25,28 @@ class RecoveryCaptureTest {
             assertEquals(0,port.retainedSamples())
         }finally{cap.close();owner.drain();assertTrue(ProcessRecorders.released())}
     }
+    @Test fun sameNativeCaptureRearmsSecondThirdWakeAfterLocalImport() {
+        AudioRecord.reset(21);SherpaWake.detectAfter=3;AbsoluteWake.initialized=0;AbsoluteWake.rearmed=0
+        AbsoluteWake.initializeHook={};AbsoluteWake.rearmHook={}
+        val owner=Handler();var connects=0;var failures=0;var imports=0
+        val p=RecoveryHandoff(SystemClock::elapsedRealtime,{owner.post(it)},{true},{connects++},{},{failures++},{imports++})
+        val cap=Capture(AssetManager(),owner,p,{true}){failures++};val client=VoiceClient();cap.start()
+        try {
+            await{cap.nativeProof.frames>=21*320};owner.drain();assertEquals(1,connects)
+            assertTrue(p.ready(client));owner.drain();assertEquals(RecoveryHandoff.State.LIVE,p.state)
+            SherpaWake.detectAfter=1
+            repeat(2) {index->
+                client.idleSerial++;AudioRecord.frames=22+index
+                await{owner.drain();client.wakes.size==index+2}
+                assertEquals((21+index)*320L,client.boundaries.last().tail)
+                assertEquals((22+index)*320L,client.boundaries.last().observed)
+            }
+            assertEquals(1,AudioRecord.made.get());assertEquals(1,AbsoluteWake.initialized)
+            assertEquals(2,AbsoluteWake.rearmed);assertEquals(1,connects);assertEquals(1,imports)
+            assertEquals(1,client.imports);assertEquals(1,client.importEnds)
+            assertEquals(0,failures);assertEquals(0,p.retainedSamples())
+        } finally {cap.close();owner.drain();assertTrue(ProcessRecorders.released())}
+    }
     @Test fun noWakeRunsOnlyLocalCaptureAndNeverConnects(){
         AudioRecord.reset(30);SherpaWake.detectAfter=100;var connects=0;val owner=Handler()
         val p=RecoveryHandoff(SystemClock::elapsedRealtime,{owner.post(it)},{true},{connects++},{},{},{})
