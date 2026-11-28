@@ -8,6 +8,7 @@ import asyncio
 import json
 import httpx
 import time
+from backend.v2.models import REALTIME_TEXT_MODEL
 from backend.v2.voice import VoiceFault
 from backend.v2 import schemas
 from backend.v2.safety import SafetyFault
@@ -15,7 +16,6 @@ from backend.v2.review import ReviewDecision,QualityFault
 from backend.v2.images import DefaultImages
 from backend.v2.dynamic_images import ImageFailure
 from backend.v2.image_descriptions import MinimalDescription, compile_description, ImageAllowance, ExplicitImageRequest, explicit_request, catalogue_view, VOCAB
-from backend.v2.models import REALTIME_TEXT_MODEL
 from backend.v2.models import TEXT_MODELS, SCHEMA_MODELS, OMNI_TEXT_MODEL, UnsupportedTextModel
 from backend.v2.diagnostics import mark_contract,mark_contract_detail
 from backend.v2.story_rules import obeys_turn_limit,constraint_proposal,turn_limit,sentence_count
