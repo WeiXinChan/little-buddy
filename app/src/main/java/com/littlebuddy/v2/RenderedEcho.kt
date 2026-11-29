@@ -82,9 +82,15 @@ internal class EchoWindow {
     private fun matches(size: Int): Boolean {
         // Fit sparse points first; verify every sample before vetoing a window.
         if (size < 480 || mic.all { it.toInt() in -45..45 }) return false
-        val predicted = size - 480 - lastLag
+        // Positions are measured in half source frames (48 kHz common time base).
+        val latest = (size - 480) * 2 + 1
+        val predicted = latest - lastLag
         if (lastLag >= 0 && predicted >= lastReflection &&
             verified(predicted, lastDirectGain, predicted-lastReflection, lastReflectedGain)) return true
+        return search(latest, 0) || search(latest, 1)
+    }
+
+    private fun search(latest: Int, phase: Int): Boolean {
         var best = -1
         var strongest = .80
         var directDot = 0.0
@@ -92,7 +98,7 @@ internal class EchoWindow {
         var observed = 0.0
         for (i in mic.indices step 17) observed += mic[i].toDouble() * mic[i]
         if (observed == 0.0) return false
-        for (start in size - 480 downTo 0) {
+        for (start in (latest - 1 + phase) downTo 0 step 2) {
             var dot = 0.0
             var power = 0.0
             for (i in mic.indices step 17) {
@@ -110,11 +116,17 @@ internal class EchoWindow {
             }
         }
         if (best < 0) return false
-        if (verified(best, directDot / directPower, best, 0.0)) return true
+        if (verified(best, directDot / directPower, best, 0.0)) {
+            lastLag = latest - best
+            lastReflection = 0
+            lastDirectGain = directDot / directPower
+            lastReflectedGain = 0.0
+            return true
+        }
 
         // A weaker delayed copy models one early reflection. Fit both gains jointly;
         // never relax the per-slice residual limit to accommodate double talk.
-        for (delay in 1..minOf(576, best)) {
+        for (delay in 2..minOf(1152, best) step 2) {
             val second = best - delay
             var cross = 0.0
             var dot = 0.0
@@ -132,7 +144,7 @@ internal class EchoWindow {
             if (kotlin.math.abs(g2) > .5 * kotlin.math.abs(g1)) continue
             if (g1 * directDot + g2 * dot < .98 * observed) continue
             if (verified(best, g1, second, g2)) {
-                lastLag = size - 480 - best
+                lastLag = latest - best
                 lastReflection = delay
                 lastDirectGain = g1
                 lastReflectedGain = g2
@@ -154,8 +166,9 @@ internal class EchoWindow {
     }
 
     private fun sample(start: Int, i: Int): Double {
-        val j = start + i * 3 / 2
-        return if (i % 2 == 0) reference[j].toDouble() else (reference[j] + reference[j + 1]) * .5
+        val halfFrame = start + i * 3
+        val j = halfFrame / 2
+        return if (halfFrame % 2 == 0) reference[j].toDouble() else (reference[j] + reference[j + 1]) * .5
     }
 
     fun clear() { lastLag = -1; windowTrack = null; filled = 0; mic.fill(0); reference.fill(0) }
