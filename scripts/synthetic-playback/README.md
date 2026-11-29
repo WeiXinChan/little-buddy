@@ -15,10 +15,10 @@ python3 -m unittest discover -s scripts/synthetic-playback -p 'test_*.py' -v
 初始化脚本在AGP生成variant前排除androidTest全部录音assets，绝不修改main assets。默认打包会带旧wake录音，本探针必须使用无assets版本；freeze_bundle及USB入口都强制拒绝带assets的测试APK。
 python3 scripts/synthetic-playback/freeze_bundle.py --test-apk app/build/outputs/apk/androidTest/v2Debug/app-v2Debug-androidTest.apk --build-tools EXISTING_SDK/build-tools/35.0.0 --out NEW_DELIVERY
 
-已交付的NEW_DELIVERY直接含同签测试APK、收据和工具。无需生成/安装另一份主应用，不需要Mac麦克风授权。复用当前排期的Mac采样器配置文件（preflight_path/sha/working_directory）；只调用其中sample(sh,pid)，不调用state/mic/read_events或音频采集。执行前核验manifest及build-receipt，实际目标固定为9c5abd89 APK SHA 2bd3be598c677b6b5050a51e5531f58c0f621623063ddb1f9ceb5f8e4d71398c，若目标升级需独立重核源契约并再冻结，不手改摘要。
+已交付的NEW_DELIVERY直接含同签测试APK、收据和工具。无需生成/安装另一份主应用，不需要Mac麦克风授权。复用当前排期的Mac采样器配置文件（preflight_path/sha/working_directory）；只调用其中sample(sh,pid)，不调用state/mic/read_events或音频采集。执行前核验manifest及build-receipt，实际目标固定为PR214 d83a6b5e APK SHA 3b79027f0997bb8b9e93f070e4ce29177b15c8f37c91c202c927b52a55c8986f，若目标升级需独立重核源契约并再冻结，不手改摘要。
 
 Mac在现有采样器working_directory中，等待当前600秒手机试验结束、同设备互斥释放后，执行一次（无自动重试）：
-python3 /ABS/NEW_DELIVERY/run_usb.py --enable --serial SERIAL --run UNIQUE_SYNTH_RUN --target-apk /ABS/ACTUAL_9c5_code46.apk --test-apk /ABS/NEW_DELIVERY/synthetic-playback-androidTest.apk --apksigner /ABS/SDK/build-tools/35.0.0/apksigner --aapt /ABS/SDK/build-tools/35.0.0/aapt --mac-port /ABS/EXISTING_MAC_PORT.json --device-lock /ABS/EXISTING_DEVICE_LOCK --out /ABS/NEW_RESULT
+python3 /ABS/NEW_DELIVERY/run_usb.py --enable --serial SERIAL --run UNIQUE_SYNTH_RUN --target-apk /ABS/ACTUAL_214_code46.apk --test-apk /ABS/NEW_DELIVERY/synthetic-playback-androidTest.apk --apksigner /ABS/SDK/build-tools/35.0.0/apksigner --aapt /ABS/SDK/build-tools/35.0.0/aapt --mac-port /ABS/EXISTING_MAC_PORT.json --device-lock /ABS/EXISTING_DEVICE_LOCK --out /ABS/NEW_RESULT
 默认无--enable时不碰设备。入口核对目标实际APK/七个生产文件库存、测试APK摘要/同签/目标包/无assets、手机实装APK SHA；只装测试包。不覆盖已存在的.test包，不清数据或修改网络/权限。instrumentation会使用目标应用进程，故不能并发跑待机/交互；不会自动恢复或重新启动应用来掩盖失败。正常finally只移除本次装入的测试包；150秒超时明确FAIL并force-stop本测试目标清理，不算原生释放成功。主应用与配置保留，结束后的界面/进程由原排期负责人接续。
 
 ack_head只来自本地PlaybackAck回调，未接服务器，不称服务端已提交ACK。
