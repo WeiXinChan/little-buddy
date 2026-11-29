@@ -67,6 +67,19 @@ class Controls(unittest.TestCase):
                 elif change=='management':p.session.management_paused=True
                 elif change=='lease':p.session.clock.now=116
                 record(p,op,'plan',RuntimeError());self.assertFalse(rows)
+    def test_private_word_chain_route_is_not_stored_or_emitted(self):
+        from backend.v2.voice import Operation
+        from backend.v2.review import QualityFault
+        from backend.v2.failure_observer import FailureWindow,record
+        for start,end in ((True,True),(True,False),(False,True)):
+            peer=self.peer();peer.session.private_mode=start
+            op=Operation(peer,0,0);rows=[];FailureWindow(rows.append).attach(peer)
+            peer.session.private_mode=end
+            fault=QualityFault('segment');fault.review_route='word_chain_switch'
+            record(peer,op,'safety',fault)
+            self.assertFalse(rows)
+            self.assertNotIn('review_route',getattr(peer,'last_failure',{}) or {})
+
     def test_private_and_transition_timeout_do_not_spend_allowance(self):
         from backend.v2.failure_observer import timeout
         for initial,current in ((True,True),(True,False),(False,True)):

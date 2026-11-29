@@ -45,6 +45,9 @@ def metadata(stage,error,*,public=False):
             if hasattr(error,'choice_gate'):row['choice_gate']=enum(error.choice_gate,CHOICE_GATES)
             row['action']=enum(getattr(error,'action',None),PLAN_ACTIONS)
             row['old_mode']=enum(getattr(error,'old_mode',None),GAME_MODES)
+    if (public and type(error) is QualityFault and detail in {'quality_whole','quality_segment'} and
+        getattr(error,'review_route',None)=='word_chain_switch'):
+        row['review_route']='word_chain_switch'
     if public and type(error) is ModelError and contract=='plan_guess_role':
         row['role_detail']=enum(getattr(error,'role_detail',None),ROLE_DETAILS)
     if type(error) is SafetyFault:
@@ -105,6 +108,9 @@ class PeerFailures:
                 if clean['frontier']=='nonstory_plan':
                     if 'choice_gate' in row:clean['choice_gate']=enum('choice_gate',CHOICE_GATES)
                     clean.update(action=enum('action',PLAN_ACTIONS),old_mode=enum('old_mode',GAME_MODES))
+            if (clean['kind']=='QualityFault' and clean['detail'] in {'quality_whole','quality_segment'} and
+                row.get('review_route')=='word_chain_switch'):
+                clean['review_route']='word_chain_switch'
             if clean['kind']=='ModelError' and clean['contract']=='plan_guess_role':
                 clean['role_detail']=enum('role_detail',ROLE_DETAILS)
             if clean['kind'] == 'SafetyFault':
