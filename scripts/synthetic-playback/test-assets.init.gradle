@@ -1,0 +1,6 @@
+// Test-only source-set configuration before AGP creates variants; never touches main assets.
+gradle.beforeProject { p ->
+    p.plugins.withId('com.android.application') {
+        p.extensions.getByName('android').sourceSets.getByName('androidTest').assets.setSrcDirs([])
+    }
+}
