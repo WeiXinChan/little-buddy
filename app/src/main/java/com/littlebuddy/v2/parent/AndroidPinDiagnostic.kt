@@ -47,7 +47,8 @@ internal object AndroidPinDiagnostic {
             }
             PinDiagnostic.installRuntime { event ->
                 val admitted=when(event.stage) {
-                    PinDiagnostic.RuntimeStage.CLIENT_FAIL -> budget.clientFailure(event)
+                    PinDiagnostic.RuntimeStage.CLIENT_FAIL,PinDiagnostic.RuntimeStage.INPUT_DEADLINE,
+                    PinDiagnostic.RuntimeStage.CLIENT_CLOSE_BEGIN -> budget.stopEvent(event)
                     PinDiagnostic.RuntimeStage.CAPTURE_FAILURE -> budget.failure()
                     PinDiagnostic.RuntimeStage.WAKE_ACCEPTED,
                     PinDiagnostic.RuntimeStage.WORKER_JOINED,PinDiagnostic.RuntimeStage.CAPTURE_RELEASE,

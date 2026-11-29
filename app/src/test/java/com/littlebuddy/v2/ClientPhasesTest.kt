@@ -62,11 +62,19 @@ class ClientPhasesTest {
             val plain=PinDiagnostic.RuntimeEvent(PinDiagnostic.RuntimeStage.CLIENT_FAIL,PinDiagnostic.Scope(),
                 source=PinDiagnostic.FailSource.SERVER_SAFETY)
             val accepted=plain.copy(acceptedHelp=PinDiagnostic.AcceptedHelp(PinDiagnostic.HelpReason.CONTENT_BLOCKED,5,6,7))
-            assertFalse(b.clientFailure(plain))
-            assertFalse(b.clientFailure(accepted.copy(source=PinDiagnostic.FailSource.NETWORK)))
-            val help=(1..1000).count{b.clientFailure(accepted)}
+            assertFalse(b.stopEvent(plain))
+            assertFalse(b.stopEvent(accepted.copy(source=PinDiagnostic.FailSource.NETWORK)))
+            val help=(1..1000).count{b.stopEvent(accepted)}
             assertEquals(4,help)
-            assertEquals(256,phase+general+configRows+critical+op+failure+help)
+            val stages=listOf(PinDiagnostic.RuntimeStage.INPUT_DEADLINE,PinDiagnostic.RuntimeStage.CLIENT_FAIL,
+                PinDiagnostic.RuntimeStage.CLIENT_CLOSE_BEGIN)
+            repeat(8){ i ->
+                val scoped=plain.copy(stage=stages[i%3],scope=PinDiagnostic.Scope(1,0,i+1L))
+                assertTrue(b.stopEvent(scoped))
+                assertFalse(b.stopEvent(scoped.copy(stage=PinDiagnostic.RuntimeStage.CLIENT_CLOSE_BEGIN)))
+            }
+            assertFalse(b.stopEvent(plain.copy(scope=PinDiagnostic.Scope(2,1,1))))
+            assertEquals(256,phase+general+configRows+critical+op+failure+help+8)
         }
     }
     @Test fun throwingObserverCannotAlterBusinessCaller(){

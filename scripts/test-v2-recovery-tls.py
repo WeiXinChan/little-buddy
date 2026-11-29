@@ -38,7 +38,7 @@ async def run():
   sources=[p for p in sources if p.name!='RealUnknownClient.kt']
   driver=Path(os.environ.get('RECOVERY_DRIVER_SOURCE',str(ROOT/'scripts/testing/recovery/RealRecoveryClient.kt')))
   if baseline:
-   text=driver.read_text();driver=out/'RealRecoveryClient.kt';driver.write_text(text.replace('transportRetired={retired=true},',''))
+   text=driver.read_text();driver=out/'RealRecoveryClient.kt';driver.write_text(text.replace('transportRetired={retired=true},','').replace(';if(mode!="transport_before")first.bindDiagnosticCapture(1)',''))
   sources += [driver,ROOT/'scripts/testing/recovery/TransportRetirementChecks.kt']
   sources += [capture/(n+'.kt') for n in ['Assets','Aec','Android','AbsoluteWake']]
   wake=out/'WakePort.kt';wake_text=(capture/'Wake.kt').read_text();needle='val detectedSpeechInRead get()=!android.media.AudioRecord.silent;';assert needle in wake_text

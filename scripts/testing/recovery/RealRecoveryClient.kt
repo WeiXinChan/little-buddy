@@ -25,9 +25,10 @@ fun main(args:Array<String>){
     val mode=args[1]
     val denied=mode in setOf("stale_scope","quota","auth","timeout_idle","timeout_stale","safety","unknown","unscoped","transport_before","transport_policy","transport_handshake","transport_expired")
     val expected=when(mode){"stale_scope","timeout_idle","timeout_stale","unscoped","transport_before","transport_restart","transport_eof","transport_policy","transport_handshake","transport_input","transport_playing","transport_expired"->null;"quota"->ServerFailure.QUOTA;"auth"->ServerFailure.AUTH;"timeout","timeout_slow"->ServerFailure.TIMEOUT;"safety"->ServerFailure.SAFETY;"unknown"->ServerFailure.UNKNOWN;else->ServerFailure.VOICE}
+    val failScopes=java.util.concurrent.CopyOnWriteArrayList<PinDiagnostic.Scope>()
     val failures=java.util.concurrent.CopyOnWriteArrayList<PinDiagnostic.FailSource>()
     PinDiagnostic.installRuntime{
-        if(it.stage==PinDiagnostic.RuntimeStage.CLIENT_FAIL){eligibility=it.recoveryEligible;failures+=it.source;trace+="FAIL_${it.source.name}_${it.scope.transport}"}
+        if(it.stage==PinDiagnostic.RuntimeStage.CLIENT_FAIL){eligibility=it.recoveryEligible;failScopes+=it.scope;failures+=it.source;trace+="FAIL_${it.source.name}_${it.scope.transport}"}
         if(it.stage==PinDiagnostic.RuntimeStage.WAKE_ACCEPTED && it.scope.transport==2L)acceptedWakes+=it
         if(it.stage==PinDiagnostic.RuntimeStage.CAPTURE_START)captureStarts++
         if(it.stage==PinDiagnostic.RuntimeStage.RECOVERY_BIND){
@@ -74,11 +75,13 @@ fun main(args:Array<String>){
         callbackStage="RETURNED"
         } catch(_:Throwable){callbackException=true;trace+="CALLBACK_GUARD_$callbackStage";done.countDown()}
     },requiredContract=ReleaseCompatibility.CONTRACT,outputSlot=slot,failureClassified={trusted=it},transportRetired={retired=true},diagnosticScope=PinDiagnostic.Scope(1,0,0),
-        ready={recorder(ClientCapturePort(first))})
+        ready={recorder(ClientCapturePort(first));if(mode!="transport_before")first.bindDiagnosticCapture(1)})
     owner.post{first.connect(args[0],"A".repeat(32))}
     try{
         check(done.await(if(mode=="live_rewake")28 else if(mode=="transport_expired")20 else 9,TimeUnit.SECONDS)){"recovery wire incomplete first=$firstFailure connects=$connects import=$imported state=${handoff?.state} second=$secondFailure heads=$heads replies=$replies failures=$failures"}
         val barrier=CountDownLatch(1);owner.post{barrier.countDown()};check(barrier.await(1,TimeUnit.SECONDS))
+        if(mode in setOf("transport_eof","transport_policy","safety"))
+            check(failScopes.first()==PinDiagnostic.Scope(1,0,1))
         println("RECOVERY_TRACE mode=$mode first_callbacks=$firstFailure trusted=$trusted old_released=$oldReleased callback_stage=$callbackStage callback_exception=$callbackException capture_guard=$unexpectedCapture ready=$readyCount wake_boot=$wakeBoot reject_boot=$rejectedBoot reason=${handoff?.rejection} sources=$failures steps=$trace")
         println("RECOVERY_COUNTS heads=$heads replies=$replies binds=$binds captures=$captureStarts")
         check(!callbackException && !unexpectedCapture)

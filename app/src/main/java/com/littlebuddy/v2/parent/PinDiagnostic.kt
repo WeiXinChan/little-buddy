@@ -226,14 +226,21 @@ internal class ConfigurationFailure(val stage:ConfigurationDiagnostic.Stage,val 
 
 /** Independent phase/terminal/operation reservations INSIDE the original256-row cap. */
 internal class ConfigurationEventBudget(configurationOnly:Boolean) {
-    private val general=AtomicInteger(if(configurationOnly)58 else 154)
+    private val general=AtomicInteger(if(configurationOnly)50 else 146)
     private val configuration=if(configurationOnly)AtomicInteger(96) else null
     private fun admit(counter:AtomicInteger)=counter.getAndUpdate { if(it>0)it-1 else 0 }>0
     private val failure=AtomicInteger(2)
     private val help=AtomicInteger(4)
-    fun clientFailure(event:PinDiagnostic.RuntimeEvent):Boolean {
+    private val stopStages=setOf(PinDiagnostic.RuntimeStage.CLIENT_FAIL,PinDiagnostic.RuntimeStage.INPUT_DEADLINE,
+        PinDiagnostic.RuntimeStage.CLIENT_CLOSE_BEGIN)
+    private val stopScopes=mutableSetOf<PinDiagnostic.Scope>()
+    // One first-stop opportunity per bound tuple, capped for the lifetime of this budget.
+    @Synchronized private fun firstStop(scope:PinDiagnostic.Scope):Boolean =
+        scope.activity>0 && scope.transport>=0 && scope.capture>0 && stopScopes.size<8 && stopScopes.add(scope)
+    fun stopEvent(event:PinDiagnostic.RuntimeEvent):Boolean {
         return if(event.stage==PinDiagnostic.RuntimeStage.CLIENT_FAIL &&
             event.source==PinDiagnostic.FailSource.SERVER_SAFETY && event.acceptedHelp!=null) admit(help)
+        else if (event.stage in stopStages && firstStop(event.scope)) true
         else general()
     }
     fun failure()=admit(failure)

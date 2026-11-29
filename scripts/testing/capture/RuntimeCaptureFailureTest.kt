@@ -44,6 +44,6 @@ class RuntimeCaptureFailureTest {
  @Test fun ordinaryAndCriticalFloodCannotSpendFailureReservation(){for(config in listOf(false,true)){
   val b=ConfigurationEventBudget(config);var n=0
   repeat(1000){if(b.general())n++;if(b.configuration())n++;if(b.critical())n++;if(b.operation())n++;if(b.phase())n++}
-  assertEquals(250,n);assertTrue(b.failure());assertTrue(b.failure());assertFalse(b.failure())
+  assertEquals(242,n);assertTrue(b.failure());assertTrue(b.failure());assertFalse(b.failure())
  }}
 }

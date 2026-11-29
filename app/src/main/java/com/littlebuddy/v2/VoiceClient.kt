@@ -107,7 +107,7 @@ internal class VoiceClient(private val handler: Handler, private val status: (St
     }
     private fun waitEvent(stage:PinDiagnostic.RuntimeStage,origin:PinDiagnostic.InputExpiryOrigin=PinDiagnostic.InputExpiryOrigin.NONE) {
         val decision=when(gate.lastDecision){Completion.COMPLETE->PinDiagnostic.InputDecision.COMPLETE;Completion.INCOMPLETE->PinDiagnostic.InputDecision.INCOMPLETE;Completion.THINKING->PinDiagnostic.InputDecision.THINKING;null->PinDiagnostic.InputDecision.NONE}
-        PinDiagnostic.runtime(PinDiagnostic.RuntimeEvent(stage,diagnosticScope,inputDecision=decision,inputExpiryOrigin=origin,inputProbeCount=gate.probeCount,
+        PinDiagnostic.runtime(PinDiagnostic.RuntimeEvent(stage,stopScope,inputDecision=decision,inputExpiryOrigin=origin,inputProbeCount=gate.probeCount,
             inputDeadlineBootMs=gate.responseDeadline,inputLastSpeechBootMs=gate.capturedLastSpeechBootMs,inputRevision=gate.revision))
     }
     private fun resumeEvent(stage:PinDiagnostic.RuntimeStage,deadline:Long=continuation.deadline,head:Long=player.nativeProof().observedHead,phase:String?=continuation.phase) {
@@ -123,6 +123,8 @@ internal class VoiceClient(private val handler: Handler, private val status: (St
     private val managementState = ManagementState(SystemClock::elapsedRealtime)
     @Volatile private var childBlocked = false
     private var managementPending = false
+    private var stopScope=diagnosticScope
+    fun bindDiagnosticCapture(capture:Long) { stopScope=diagnosticScope.copy(capture=capture) }
     private var socket: WebSocket? = null
     // Owner-thread only. A rejected write carries no close code or retry authority.
     private var rejectedWriteDeadline: Long? = null
@@ -596,7 +598,7 @@ internal class VoiceClient(private val handler: Handler, private val status: (St
             "failure" -> {
                 if (childBlocked) { fail("management"); return }
                 if (event.has("local_help")) {
-                    val help = helpScope.acceptLocalHelpFailure(event, epoch, gate.revision, diagnosticScope)
+                    val help = helpScope.acceptLocalHelpFailure(event, epoch, gate.revision, stopScope)
                         ?: return
                     deliveringSafety=true
                     try { interrupt(); status("failure"); localHelp(help) }
@@ -724,7 +726,7 @@ internal class VoiceClient(private val handler: Handler, private val status: (St
     private fun fail(code: String,pumpStep:PinDiagnostic.PumpStep=PinDiagnostic.PumpStep.NONE,retired:TransportRetirement?=null) {
         val incomplete=waitRetirement?.takeIf{code=="input_wait_expired"}
         val retirement=retired ?: transportRetirement?.takeIf{it.belongsTo(socket) && code in setOf("network","closed") && mayRetireTransport()}
-        PinDiagnostic.runtime(PinDiagnostic.RuntimeEvent(PinDiagnostic.RuntimeStage.CLIENT_FAIL,diagnosticScope,
+        PinDiagnostic.runtime(PinDiagnostic.RuntimeEvent(PinDiagnostic.RuntimeStage.CLIENT_FAIL,stopScope,
             source=PinDiagnostic.failSource(code),wire=if(code=="protocol" || code.startsWith("server_"))wireKind else PinDiagnostic.WireKind.NONE,
             point=if(code=="protocol" || code.startsWith("server_"))wirePoint else PinDiagnostic.WirePoint.NONE,pump=pumpStep,
             recoveryEligible=incomplete!=null || retirement!=null || (trustedServiceFailure && ServerFailure.entries.any{it.localCode==code && it.wakeRecoveryCandidate})))
@@ -754,7 +756,7 @@ internal class VoiceClient(private val handler: Handler, private val status: (St
         return quiet
     }
     fun close() {
-        PinDiagnostic.runtime(PinDiagnostic.RuntimeEvent(PinDiagnostic.RuntimeStage.CLIENT_CLOSE_BEGIN,diagnosticScope))
+        PinDiagnostic.runtime(PinDiagnostic.RuntimeEvent(PinDiagnostic.RuntimeStage.CLIENT_CLOSE_BEGIN,stopScope))
         phases?.clear()
         managementState.close(); entryGate.clear(); childVolume.clear(); childBlocked=true; managementPending=false
         images?.clear()

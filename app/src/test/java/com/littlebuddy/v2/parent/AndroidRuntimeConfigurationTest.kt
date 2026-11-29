@@ -137,7 +137,7 @@ class AndroidRuntimeConfigurationTest {
     }
     @Test fun configurationReservationSurvivesGeneralNoiseWithinTotal256Rows()=Rig().use{r->
         val budget=ConfigurationEventBudget(true)
-        assertEquals(58,(1..1000).count{budget.general()})
+        assertEquals(50,(1..1000).count{budget.general()})
         assertEquals(2,(1..1000).count{budget.failure()})
         val admitted=mutableListOf<ConfigurationDiagnostic.Event>()
         ConfigurationDiagnostic.install{if(budget.configuration())admitted.add(it)}
@@ -149,7 +149,7 @@ class AndroidRuntimeConfigurationTest {
     }
     @Test fun normalDiagnosticBudgetStillSharesOriginal256Rows() {
         val b=ConfigurationEventBudget(false)
-        repeat(77){assertTrue(b.general());assertTrue(b.configuration())}
+        repeat(73){assertTrue(b.general());assertTrue(b.configuration())}
         repeat(2){assertTrue(b.failure())};assertFalse(b.failure())
         assertFalse(b.general());assertFalse(b.configuration())
         repeat(16){assertTrue(b.critical())};assertFalse(b.critical())

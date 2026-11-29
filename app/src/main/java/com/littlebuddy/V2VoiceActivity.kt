@@ -481,6 +481,7 @@ class V2VoiceActivity : Activity() {
                     if(recoveryGrant==null)startChildCapture(checkNotNull(voice),ticket)
                     else if(recoveryCurrent(recoveryGrant) && handoff?.ready(checkNotNull(voice))==true) {
                         val physical=recoveryPhysicalScope;val boundary=pendingWake
+                        if(physical!=null)voice?.bindDiagnosticCapture(physical.capture)
                         if(physical!=null && boundary!=null)recovery.binding(recoveryGrant,physical,ticket,boundary)?.let(PinDiagnostic::runtime)
                     }
                 } })
@@ -531,7 +532,7 @@ class V2VoiceActivity : Activity() {
                     }
                 }
             }
-        }.also { it.start() }
+        }.also { client.bindDiagnosticCapture(recorderTicket); it.start() }
         owner.removeCallbacks(durationLimit); owner.postDelayed(durationLimit,250)
         releaseState="active"
     }
