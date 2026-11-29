@@ -107,6 +107,9 @@ def decode(raw):
     return event
 
 
+STORY_HANDOFF = '这段我没接好，你想从哪里接着讲？'
+
+
 class VoicePeer:
     def __init__(self, socket, providers, policy, *, clock=time.monotonic, stream_asr=False, animal_cards_enabled=False, wide_audio_window=False, fixed_solo_greeting=False):
         self.socket, self.providers, self.policy = socket, providers, policy
@@ -1334,9 +1337,8 @@ class VoicePeer:
         if not same_story(candidate):raise WireError('story correction changed scope')
         if ''.join(candidate['sentences'])==''.join(plan['sentences']):
             # Do not replay the rejected draft or assign its anchors to a handoff.
-            handoff='这段我没接好，你想从哪里接着讲？'
-            if handoff==''.join(plan['sentences']):return None
-            return dict(plan,sentences=[handoff],anchors={}),True
+            if STORY_HANDOFF==''.join(plan['sentences']):return None
+            return dict(plan,sentences=[STORY_HANDOFF],anchors={}),True
         return candidate,False
 
     async def repair_initial_guess(self,operation,text,plan,revision,accepted,attempt):
@@ -1555,6 +1557,7 @@ class VoicePeer:
                 pending_guess=self.pending_guess_candidate(plan)
                 pending_visual=self.catalogue_review_intent(plan,context)
                 story_repaired=story_handoff=False
+                original_is_handoff=plan['mode']=='story' and ''.join(plan['sentences'])==STORY_HANDOFF
                 first_feedback_checked=False
                 if card is None:
                     while True:
@@ -1581,7 +1584,14 @@ class VoicePeer:
                                 first_feedback_checked=True
                             break
                         except QualityFault as fault:
-                            if story_repaired:raise
+                            if story_repaired:
+                                if (story_handoff or original_is_handoff or fault.contract_detail!='quality_whole'
+                                    or ''.join(plan['sentences'])==STORY_HANDOFF):raise
+                                # Both story drafts failed quality only. No third PLAN:
+                                # review the handoff once under the same pinned operation.
+                                story_handoff=True
+                                plan=dict(plan,sentences=[STORY_HANDOFF],anchors={})
+                                continue
                             if fault.contract_detail=='quality_whole' and plan['mode']=='story':
                                 stage='plan'
                                 corrected=await self.repair_story_quality(operation,text,plan,response_revision,accepted)

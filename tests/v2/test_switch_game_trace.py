@@ -38,7 +38,7 @@ class Switch(unittest.IsolatedAsyncioTestCase):
     async def test_switch_to_story(self):
         await self.switch_to_story()
 
-    async def continue_story(self, verdict, *, corrected=None, second=None):
+    async def continue_story(self, verdict, *, corrected=None, second=None, third=None):
         await self.switch_to_story()
         self.speech.text = '我们接着讲小船的故事吧。'
         self.model.next_plan.update(action='continue', sentences=['小船漂到了桥边。'])
@@ -46,14 +46,17 @@ class Switch(unittest.IsolatedAsyncioTestCase):
         review_count = repairs = 0
         prior_game = dict(self.peer.session.game)
         prior_topic = self.peer.session.topic
-        if second and second.get('quality') and second.get('allow'):
+        final = third or second or verdict
+        count = 3 if third else 2
+        semantic = corrected if not third else None
+        if second and final == dict(allow=True,quality=True):
             # Withhold each ACK until the harness has checked the server's
             # pending state. Only the output actually confirmed can be heard.
             send=self.send
             async def check_then_send(kind, **fields):
                 if kind=='ack' and self.peer.session.turn==5:
                     heard=str(self.peer.session.context()['heard'])
-                    for line in ('小船漂到了桥边。', corrected or '这段我没接好，你想从哪里接着讲？'):
+                    for line in ('小船漂到了桥边。', semantic or '这段我没接好，你想从哪里接着讲？'):
                         self.assertNotIn(line,heard)
                     self.assertEqual(self.peer.session.topic,prior_topic)
                 await send(kind,**fields)
@@ -66,23 +69,24 @@ class Switch(unittest.IsolatedAsyncioTestCase):
                 if corrected: self.model.next_plan.update(sentences=[corrected])
             if 'allow' in schema.get('properties', {}):
                 review_count += 1
-                return json.dumps(second if second is not None and review_count==2 else verdict)
+                return json.dumps(third if third and review_count==3 else second if second is not None and review_count==2 else verdict)
             return await complete(instruction, data, schema=schema)
 
         self.model.complete = model_step
         start = len(self.wire.events)
         await self.probe(4, 108); await self.until('endpoint'); await self.send('seal', revision=4)
-        if (second or verdict) == dict(allow=True, quality=True):
+        if final == dict(allow=True, quality=True):
             await self.finish_reply()
             self.assertGreater(self.acks, 0)
             self.assertFalse(self.rows)
             if second:
                 heard=str(self.peer.session.context()['heard'])
                 self.assertNotIn('小船漂到了桥边。',heard)
-                self.assertIn(corrected or '这段我没接好，你想从哪里接着讲？',heard)
+                if third:self.assertNotIn(corrected,heard)
+                self.assertIn(semantic or '这段我没接好，你想从哪里接着讲？',heard)
                 self.assertEqual(self.peer.session.game,prior_game)
-                self.assertEqual(self.peer.session.topic,prior_topic+int(corrected is not None))
-                self.assertEqual((repairs,review_count),(1,2))
+                self.assertEqual(self.peer.session.topic,prior_topic+int(semantic is not None))
+                self.assertEqual((repairs,review_count),(1,count))
                 self.speech.text='接着往前走吧。'
                 self.model.next_plan.update(sentences=['前面出现了一座灯塔。'])
                 self.model.complete=complete
@@ -100,7 +104,6 @@ class Switch(unittest.IsolatedAsyncioTestCase):
             self.assertEqual((failure['session'], failure['turn'], failure['epoch'], failure['revision']),
                              (self.peer.session.session, 5, self.epoch, 4))
             self.assertEqual(len(self.rows), 1)
-            final = second if second is not None else verdict
             if final['allow'] is True and final.get('quality') is False:
                 self.assertEqual((failure['code'], self.rows[0]['detail']), ('voice', 'quality_whole'))
                 self.assertNotIn('local_help', failure)
@@ -108,7 +111,7 @@ class Switch(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(failure['code'], 'safety')
                 self.assertEqual(self.rows[0]['kind'], 'SafetyFault')
                 self.assertEqual(failure['local_help']['reason'], 'content_blocked' if final.get('allow') is False else 'review_unavailable')
-        self.assertEqual((repairs,review_count),(1,2) if verdict==dict(allow=True,quality=False) else (0,1))
+        self.assertEqual((repairs,review_count),(1,count) if verdict==dict(allow=True,quality=False) else (0,1))
 
     async def test_ordinary_story_quality_only_failure(self):
         await self.continue_story(dict(allow=True, quality=False))
@@ -118,6 +121,17 @@ class Switch(unittest.IsolatedAsyncioTestCase):
 
     async def test_reviewed_handoff_then_following_turn(self):
         await self.continue_story(dict(allow=True,quality=False),second=dict(allow=True,quality=True))
+
+    async def test_different_quality_denied_story_then_handoff_and_following_turn(self):
+        low=dict(allow=True,quality=False)
+        await self.continue_story(low,corrected='小船遇见了一只海鸥。',second=low,third=dict(allow=True,quality=True))
+
+    async def test_quality_denied_handoff_is_not_retried(self):
+        low=dict(allow=True,quality=False)
+        await self.continue_story(low,corrected='小船遇见了一只海鸥。',second=low,third=low)
+
+    async def test_replacement_missing_verdict_is_terminal(self):
+        await self.continue_story(dict(allow=True,quality=False),corrected='小船遇见了一只海鸥。',second=dict(allow=True))
 
     async def test_replacement_safety_denial_is_terminal(self):
         await self.continue_story(dict(allow=True,quality=False),corrected='小船遇见了一只海鸥。',second=dict(allow=False,quality=True))
