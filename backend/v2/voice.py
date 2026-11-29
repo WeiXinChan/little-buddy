@@ -1330,6 +1330,14 @@ class VoicePeer:
         remaining=budget.remaining()
         budget.read_retry_revision=revision # shared with transient/format retry, reserve before await
         attempt['attempted']=True
+        # A model-hosted game does not inherit card ownership. For this one
+        # unplayed correction, use a catalogue sentence as a new *candidate*;
+        # the caller still independently reviews it against the actual rules.
+        if continuation and plan.get('guess_role')=='setter' and plan['rules']==s.game.get('rules') and plan['roles']==s.game.get('roles'):
+            word=text.strip().removesuffix('。')
+            for item in animal_cards.CARDS:
+                if word==item.answer and s.secrets=={'answer':item.answer}:
+                    return dict(plan,sentences=[item.correct],anchors={})
         context=s.context(query=text)
         stage_timing.mark('plan_start',self,operation)
         async with asyncio.timeout(remaining):
