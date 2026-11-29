@@ -1255,6 +1255,19 @@ class VoicePeer:
             # Replays remain rejected by exact pending-front ID and task sequence.
             self.session.revealed.intersection_update(s.name for s in self.session.pending)
 
+    def word_chain_move(self,operation,text,context):
+        s=operation.session
+        if (not operation.valid() or s is not self.session or operation.private_mode or s.private_mode or s.management_paused or
+            self.waiting_wake or s.secrets or s.game.get('mode')!='association' or
+            s.game.get('rules')!=WORD_CHAIN_RULE or not isinstance(text,str) or not context.get('heard')):
+            return None
+        word=text.strip().rstrip('。.!！?？')
+        last=context['heard'][-1]
+        if last==WORD_CHAIN_START:last='水果'
+        if not re.fullmatch(r'[一-鿿]{2,4}',last) or not re.fullmatch(r'[一-鿿]{2,4}',word):
+            return None
+        return dict(previous_word=last,input_word=word)
+
     def public_completed_card(self,operation):
         s=operation.session
         owner=self.card_owner
@@ -1288,7 +1301,9 @@ class VoicePeer:
         try:
             function=getattr(self.providers,'review',None) or self.providers.safe
             context=operation.session.context(query=query)
-            if context.get('game',{}).get('mode')=='guess' or pending_guess is not None or pending_visual is not None:
+            move=self.word_chain_move(operation,query,context)
+            if move:context['_chain_move']=move
+            if move or context.get('game',{}).get('mode')=='guess' or pending_guess is not None or pending_visual is not None:
                 context['_review_turn']={'input':query,'phase':phase}
             if word_chain:
                 if not self.public_completed_card(operation):raise StaleOperation()
@@ -1501,6 +1516,8 @@ class VoicePeer:
                 manager=greeting()
             elif hasattr(self.providers, 'plan'):
                 context = self.session.context(query=text or '')
+                move=self.word_chain_move(operation,text,context)
+                if move:context['_chain_move']=move
                 if self.images_enabled and hasattr(self.providers,'image_catalogue'):
                     context['image_catalog']=self.providers.image_catalogue()
                     context['image_controls']=self.dynamic_enabled and self.cache_live(self.visual_cache)
