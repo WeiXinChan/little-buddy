@@ -35,6 +35,16 @@ class StartupBoundaryTest {
    if(mode=="before")assertTrue(injected)
   }finally{capture.close();owner.drain();AbsoluteWake.initializeHook={};assertTrue(ProcessRecorders.released())}
  }
+ @Test fun firstWakeSourceIsBoundedAndCaptureIsPreserved(){
+  val diag=com.littlebuddy.v2.parent.PinDiagnostic
+  val rows=java.util.concurrent.CopyOnWriteArrayList<String>()
+  diag.inputWindowUntilNs=System.nanoTime()+5_000_000_000L;diag.inputSummary={rows.add(it)}
+  try {run("model",true)
+   val source=rows.filter{it.contains("stage=WAKE_INPUT_SOURCE ")}
+   assertEquals(1,source.count{it.contains(" source=cached_positive ")})
+   assertEquals(1,source.count{it.contains(" source=first_live_positive ")})
+  }finally{diag.inputWindowUntilNs=0;diag.inputSummary=null}
+ }
  @Test fun allocationAndFinalAdmissionBeforeStartCannotConsumeNativeFifo()=run("before",true)
  @Test fun modelInitializationIsNotNativeRecordingTime()=run("model",true)
  @Test fun unknownNativeStartIntervalStillConsumesFullBudget()=run("start",false)
