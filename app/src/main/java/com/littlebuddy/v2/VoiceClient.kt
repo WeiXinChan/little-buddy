@@ -519,6 +519,10 @@ internal class VoiceClient(private val handler: Handler, private val status: (St
                             inputSerial++ // Completed input, not a new response grant; Capture resets its per-expression counter.
                             try{phases?.event(ClientPhase.INPUT_UNRECOGNIZED,resolvedEpoch,resolvedRevision,
                                 gate.capturedLastSpeechBootMs,wireRevision=resolvedRevision)}catch(_:Throwable){}
+                            if(System.nanoTime()<PinDiagnostic.inputWindowUntilNs) try {
+                                val cause=when(event.optString("clarification")){"empty"->"empty";"simple"->"simple";"meaning"->"meaning";else->"unknown"}
+                                PinDiagnostic.inputSummary?.invoke("mono_ms=${System.nanoTime()/1000000} stage=WAKE_INPUT_DECISION activity=${diagnosticScope.activity} transport=${diagnosticScope.transport} capture=${diagnosticScope.capture} epoch=$resolvedEpoch revision=$resolvedRevision cause=$cause")
+                            } catch(_:Exception) { }
                             status("clarify")
                             clarifyLocally(originalDeadline,resolvedEpoch+1,resolvedRevision,event.optString("clarification","empty"))
                         }
