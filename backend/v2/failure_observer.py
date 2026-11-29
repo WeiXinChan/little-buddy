@@ -12,6 +12,8 @@ from backend.v2.safety import REASONS, SafetyFault
 
 STAGES=frozenset({'asr','endpoint','bind','input_policy','plan','facts','fact_commit','safety','synthesis'})
 
+FRONTIERS=frozenset({'initial_guard','nonstory_plan','nonstory_session','not_continue','retry_spent','regenerated','handoff'})
+
 def metadata(stage,error):
     # Explicit class mapping: never serialize an arbitrary class name/message.
     from backend.v2.voice import VoiceFault,WireError
@@ -28,6 +30,8 @@ def metadata(stage,error):
         detail=enum(getattr(error,'contract_detail',None),CONTRACT_DETAILS)
     except BaseException:contract=detail='unknown'
     row=dict(stage=enum(stage,STAGES),kind=kinds.get(type(error),'unknown'),contract=contract)
+    if type(error) is QualityFault and detail=='quality_whole':
+        row['frontier']=enum(getattr(error,'frontier',None),FRONTIERS)
     if type(error) is SafetyFault:
         row['safety_reason'] = enum(error.reason, REASONS)
     if detail!='unknown':row['detail']=detail
@@ -81,6 +85,8 @@ class PeerFailures:
             clean=dict(stage=enum('stage',STAGES),kind=enum('kind',KINDS),
                        contract=enum('contract',CONTRACT_FAILURES),detail=enum('detail',CONTRACT_DETAILS),
                        peer=self.ordinal,record=self.records+1,turn=number(s.turn),epoch=number(peer.epoch),revision=number(peer.revision),elapsed_ms=min(900000,max(0,round((now-window.started)*1000))))
+            if clean['kind']=='QualityFault' and clean['detail']=='quality_whole':
+                clean['frontier']=enum('frontier',FRONTIERS)
             if clean['kind'] == 'SafetyFault':
                 clean['safety_reason'] = enum('safety_reason', REASONS)
             self.records+=1;window.records+=1

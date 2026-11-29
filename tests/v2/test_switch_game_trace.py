@@ -106,6 +106,7 @@ class Switch(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(len(self.rows), 1)
             if final['allow'] is True and final.get('quality') is False:
                 self.assertEqual((failure['code'], self.rows[0]['detail']), ('voice', 'quality_whole'))
+                self.assertEqual(self.rows[0]['frontier'],'handoff')
                 self.assertNotIn('local_help', failure)
             else:
                 self.assertEqual(failure['code'], 'safety')

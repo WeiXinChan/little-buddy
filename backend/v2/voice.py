@@ -1584,6 +1584,13 @@ class VoicePeer:
                                 first_feedback_checked=True
                             break
                         except QualityFault as fault:
+                            # Attached only to this exception; a recovered draft emits no row.
+                            fault.frontier = ('handoff' if story_handoff else 'regenerated' if story_repaired
+                                else 'nonstory_plan' if plan['mode']!='story'
+                                else 'nonstory_session' if self.session.game.get('mode')!='story'
+                                else 'not_continue' if plan['action']!='continue'
+                                else 'retry_spent' if operation.budget.read_retry_revision==response_revision
+                                else 'initial_guard')
                             if story_repaired:
                                 if (story_handoff or original_is_handoff or fault.contract_detail!='quality_whole'
                                     or ''.join(plan['sentences'])==STORY_HANDOFF):raise
