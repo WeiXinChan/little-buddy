@@ -14,6 +14,7 @@ STAGES=frozenset({'asr','endpoint','bind','input_policy','plan','facts','fact_co
 
 FRONTIERS=frozenset({'initial_guard','nonstory_plan','nonstory_session','not_continue','retry_spent','regenerated','handoff'})
 
+CHOICE_GATES=frozenset({'not_accepted','other_action','target','phrase','retry_spent','state'})
 PLAN_ACTIONS=frozenset({'change','continue','leave','end','handoff','private'})
 GAME_MODES=frozenset({'guess','story','adventure','association','chat','none'})
 
@@ -41,6 +42,7 @@ def metadata(stage,error,*,public=False):
     if public and type(error) is QualityFault and detail=='quality_whole':
         row['frontier']=enum(getattr(error,'frontier',None),FRONTIERS)
         if row['frontier']=='nonstory_plan':
+            if hasattr(error,'choice_gate'):row['choice_gate']=enum(error.choice_gate,CHOICE_GATES)
             row['action']=enum(getattr(error,'action',None),PLAN_ACTIONS)
             row['old_mode']=enum(getattr(error,'old_mode',None),GAME_MODES)
     if public and type(error) is ModelError and contract=='plan_guess_role':
@@ -101,6 +103,7 @@ class PeerFailures:
             if clean['kind']=='QualityFault' and clean['detail']=='quality_whole':
                 clean['frontier']=enum('frontier',FRONTIERS)
                 if clean['frontier']=='nonstory_plan':
+                    if 'choice_gate' in row:clean['choice_gate']=enum('choice_gate',CHOICE_GATES)
                     clean.update(action=enum('action',PLAN_ACTIONS),old_mode=enum('old_mode',GAME_MODES))
             if clean['kind']=='ModelError' and clean['contract']=='plan_guess_role':
                 clean['role_detail']=enum('role_detail',ROLE_DETAILS)
