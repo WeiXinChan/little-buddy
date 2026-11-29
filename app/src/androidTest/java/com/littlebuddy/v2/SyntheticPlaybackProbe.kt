@@ -49,13 +49,14 @@ internal object SyntheticPlaybackProbe {
         val recorder=RecordingPort(factory(),now,if(mode=="short_write")120 else Int.MAX_VALUE)
         recording(recorder)
         val player=Playback({recorder},now){a->ackHead=maxOf(ackHead,a.head);if(a.completed)acknowledged++}
-        val started=now();var holdStart=-1L;var holdEnd=-1L;var content=-1L;var lastHead=0L;var clean=false
+        val started=now();var holdStart=-1L;var holdEnd=-1L;var holdResumed=-1L;var content=-1L;var lastHead=0L;var clean=false
         try {
             player.bind(binding)
             while(ackHead<payload.size || cursor<payload.size) {
                 check(now()-started<15000){"SYNTHETIC_PROBE_DEADLINE"}
                 if(mode=="interior_supply_gap" && packet>=10 && holdStart<0){holdStart=now();holdEnd=holdStart+300}
                 if(holdStart<0 || now()>=holdEnd) {
+                    if(holdStart>=0 && holdResumed<0)holdResumed=now()
                     val cap=if(mode=="interior_supply_gap")2 else 8
                     while(cursor<payload.size && packet-acknowledged<cap) {
                         // Stop exactly at the injection boundary; do not pre-submit the hold region.
@@ -74,7 +75,7 @@ internal object SyntheticPlaybackProbe {
             val actual=recorder.data.toShortArray();val differences=(0 until minOf(ref.size,actual.size)).filter{ref[it]!=actual[it]}
             val first=differences.firstOrNull() ?: if(ref.size!=actual.size)minOf(ref.size,actual.size) else null
             val last=differences.lastOrNull()?.plus(1) ?: if(ref.size!=actual.size)maxOf(ref.size,actual.size) else null
-            return Result(mode,digest(ref),digest(actual),actual.size,ref.size,first,last,recorder.zeros,recorder.partials,lastHead,ackHead,content,now(),clean,if(holdStart>=0)holdEnd-holdStart else 0,recorder.writes.toList())
+            return Result(mode,digest(ref),digest(actual),actual.size,ref.size,first,last,recorder.zeros,recorder.partials,lastHead,ackHead,content,now(),clean,if(holdResumed>=0)holdResumed-holdStart else 0,recorder.writes.toList())
         } finally {if(!clean)player.stop();payload.fill(0);ref.fill(0);recorder.data.fill(0)}
     }
 }

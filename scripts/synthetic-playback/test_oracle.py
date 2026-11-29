@@ -34,6 +34,10 @@ class Oracle(unittest.TestCase):
   r=copy.deepcopy(self.good);e=next(x for x in r if x.get('phase')=='TRACK_SUPPLY');e.update(head_from=24000,head_to=24000);self.assertEqual(assess(r,'offline')['status'],'UNKNOWN')
  def test_absent_counter_not_zero(self):
   r=[x for x in self.good if x.get('phase')!='TRACK_SUPPLY'];self.assertEqual(assess(r,'offline')['status'],'UNKNOWN')
+ def test_unobserved_hold_not_accepted(self):
+  r=copy.deepcopy(self.good);next(x for x in r if x.get('case')=='interior_supply_gap'and x.get('kind')=='summary')['injected_gap_ms']=0;self.assertEqual(assess(r,'offline')['status'],'FAIL')
+ def test_real_clock_overshoot_is_not_planned_exact_value(self):
+  r=copy.deepcopy(self.good);next(x for x in r if x.get('case')=='interior_supply_gap'and x.get('kind')=='summary')['injected_gap_ms']=301;self.assertEqual(assess(r,'offline')['status'],'PASS_DIGITAL_CONTROLS_ONLY')
  def test_wrong_run_fails(self):self.assertEqual(assess(self.good,'other')['status'],'FAIL')
  def test_disabled_has_no_device_command(self):
   with patch('run_usb.run',side_effect=AssertionError('device called')):self.assertEqual(execute(types.SimpleNamespace(enable=False))['status'],'DISABLED')

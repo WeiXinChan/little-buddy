@@ -39,7 +39,7 @@ def assess(rows,run):
    if len(v)!=1 or v[0].get('native_track')!=s.get('native_track')or v[0].get('success')is not True:errors.append(mode+':'+phase)
   if mode=='short_write' and not any(0<w.get('accepted',0)<w.get('requested',0) for w in writes):errors.append('SHORT_WRITE_CONTROL_NOT_OBSERVED')
   if mode=='interior_supply_gap':
-   if s.get('injected_gap_ms')!=300:errors.append('SUPPLY_GAP_INJECTION_UNCONFIRMED')
+   if type(s.get('injected_gap_ms'))is not int or not 300<=s['injected_gap_ms']<15000:errors.append('SUPPLY_GAP_INJECTION_UNCONFIRMED')
    proven=[r for r in metrics if r.get('supply_valid')is True and type(r.get('delta'))is int and r['delta']>0 and type(r.get('head_from'))is int and 0<r['head_from']<=r.get('head_to',-1)<len(p) and r.get('suspended')is False and type(r.get('window_from'))is int and 0<=r['window_from']<=r.get('window_to',-1)]
    if not proven:unknown.append('INTERIOR_UNDERRUN_NOT_PROVEN')
   results.append(dict(case=mode,reference_pcm_match=sha(p)==sha(reference()),accepted_frames=len(p),declared_counter_calibration=s.get('counter_calibration'),acoustics_verified=False))
