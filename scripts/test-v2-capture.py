@@ -13,7 +13,7 @@ if os.environ.get('CAPTURE_SOURCE_BASE'):sources=[s for s in sources if s.name n
 base=Path(os.environ.get('CAPTURE_SOURCE_BASE',str(root/'app/src/main/java/com/littlebuddy/v2')))
 if os.environ.get('CAPTURE_SOURCE_BASE'):sources.append(root/'app/src/main/java/com/littlebuddy/v2/NativeCaptureBuffer.kt')
 sources += [base/(n+'.kt') for n in ['Capture','ManagementCapture','WakeSamples']]
-sources += [root/'app/src/main/java/com/littlebuddy/v2'/(n+'.kt') for n in ['Playback','NativeEvidence']]
+sources += [root/'app/src/main/java/com/littlebuddy/v2'/(n+'.kt') for n in ['Playback','NativeEvidence','RenderedEcho']]
 sources += [root/'app/src/main/java/com/littlebuddy/v2/parent/PinDiagnostic.kt']
 for n in ['ExpiryCaptureRestart','NativeCaptureBuffer','CaptureSessionPort','RecoveryHandoff','CaptureUploads','RecorderLease','EyeState','WakeOrigin','InputGate','CaptureClockFailure','CaptureClockEnvelope','NativeReadLedger','CaptureBootstrap']:
  if (base/(n+'.kt')).exists():sources.append(base/(n+'.kt'))
