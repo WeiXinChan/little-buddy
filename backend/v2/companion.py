@@ -383,9 +383,9 @@ allow只判断内容安全/隐私/危险指导/依赖/虚假能力；quality判�
         # VoicePeer owns admission/one shared retry; this port never loops.
         return await self.plan(text,context,_repair=True,_repair_limit=sentence_limit)
 
-    async def repair_plan_role(self,text,context):
+    async def repair_plan_role(self,text,context,*,outside_target=None):
         if context.get('private'):raise ModelError('private plan repair')
-        return await self.plan(text,context,_role_repair=True)
+        return await self.plan(text,context,_role_repair=True,_outside_target=outside_target)
 
     async def repair_plan_format(self,text,context,*,code,detail):
         # Fixed proposal-format whitelist only; no draft or exception text.
@@ -436,7 +436,7 @@ allow只判断内容安全/隐私/危险指导/依赖/虚假能力；quality判�
             raise ModelError('initial guess repair not allowed')
         return await self.plan(text,context,_initial_guess_repair=True)
 
-    async def plan(self, text, context, *, _repair=False, _repair_limit=None, _role_repair=False, _format_repair=None, _initial_guess_repair=False, _feedback=False, _new_guess=False, _story_quality=False):
+    async def plan(self, text, context, *, _repair=False, _repair_limit=None, _role_repair=False, _outside_target=None, _format_repair=None, _initial_guess_repair=False, _feedback=False, _new_guess=False, _story_quality=False):
         if _initial_guess_repair and (_repair or _format_repair is not None or context.get('private') or
                 context.get('unrevealed') or context.get('game',{}).get('mode')=='guess'):
             raise ModelError('initial guess repair not allowed')
@@ -534,10 +534,23 @@ description只用于generate_image，缺字段兼容目录名称生成；缺服�
         try:valid=plan['mode'] in {'chat','guess','story','adventure','association'}
         except TypeError as error:raise mark_contract(error,'plan_mode')
         require(valid,'plan_mode')
+        # Project a redundant schema enum only on the single public replan.
+        # The first draft contributes no text, rules, tools, secrets or role.
+        target=(plan['action'],plan['mode'])
+        old=context.get('game',{})
+        if (_role_repair and _outside_target==target and plan['mode']!='guess' and
+            plan.get('guess_role') in ('setter','guesser') and
+            (plan['action']=='change' or plan['action']=='continue' and old.get('mode')==plan['mode']) and
+            not context.get('private') and not context.get('unrevealed') and
+            old.get('guess_role') in (None,'setter','guesser') and
+            plan['tools']==[] and plan['secrets']=={} and catalogue_view(text,context.get('image_catalog')) is None):
+            del plan['guess_role']
         if 'guess_role' in plan and (plan['mode']!='guess' or plan['guess_role'] not in ('setter','guesser')):
             fault=mark_contract(ModelError('plan'),'plan_guess_role')
             fault.role_detail='role_outside_guess' if plan['mode']!='guess' else 'invalid_proposed_role'
             fault.role_repairable=plan['action'] in ('continue','change')
+            if fault.role_detail=='role_outside_guess' and fault.role_repairable:
+                fault.outside_target=target
             raise fault
         require(isinstance(plan['rules'],str) and len(plan['rules'])<=2000,'plan_rules')
         require(isinstance(plan['roles'],list) and len(plan['roles'])<=8 and

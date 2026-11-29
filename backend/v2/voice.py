@@ -342,7 +342,9 @@ class VoicePeer:
                 retry_function=(self.providers.repair_plan_role if role_repair else self.providers.repair_plan_format if format_repair else self.providers.repair_plan) if repair else function
                 retry_args=deepcopy(snapshot) if kind=='plan' else args
                 if repair and format_repair:result=await timed(retry_function,*retry_args,code='plan_anchors',detail=contract_detail(failure))
-                elif repair and role_repair:result=await timed(retry_function,*retry_args)
+                elif repair and role_repair:
+                    result=await timed(retry_function,*retry_args,outside_target=getattr(failure,'outside_target',None))
+                    if self.session.private_mode or self.input_budget is not budget:raise StaleOperation()
                 elif repair:result=await timed(retry_function,*retry_args,sentence_limit=repair_limit)
                 else:result=await timed(retry_function,*retry_args)
             if revision != self.revision:
