@@ -9,7 +9,10 @@ internal class RenderedEcho {
     private var playing = false
 
     @Synchronized fun write(samples: ShortArray, offset: Int, count: Int) {
-        repeat(count) { ring[(written++.toInt() and (ring.size - 1))] = samples[offset + it] }
+        repeat(count) { i ->
+            ring[written.toInt() and (ring.size - 1)] = samples[offset + i]
+            written++
+        }
     }
 
     @Synchronized fun head(value: Long) {
@@ -35,7 +38,7 @@ internal class RenderedEcho {
 }
 
 /** One 20ms microphone window; no mic history leaves the capture worker.
- * Model a delayed scalar copy of 24kHz unity-speed output sampled at 16kHz.
+ * Model a direct path and optional early reflection of 24kHz unity-speed output sampled at 16kHz.
  * An unmodelled path or speech-level residual keeps the original VAD input.
  */
 internal class EchoWindow {
@@ -46,6 +49,10 @@ internal class EchoWindow {
     private var windowTrack: RenderedEcho? = null
 
     fun feed(track: RenderedEcho?, samples: ShortArray, count: Int, vad: com.littlebuddy.SpeechDetector): Boolean {
+        if (track == null && filled == 0) {
+            vad.accept(samples, count)
+            return vad.detectedSpeechInRead
+        }
         var speech = false
         var offset = 0
         while (offset < count) {
@@ -65,30 +72,85 @@ internal class EchoWindow {
         return speech
     }
 
+    // Recheck the previous acoustic path against every new sample. The head may
+    // advance in bursts; a failed prediction falls back to the delay search.
+    private var lastLag = -1
+    private var lastReflection = 0
+    private var lastDirectGain = 0.0
+    private var lastReflectedGain = 0.0
+
     private fun matches(size: Int): Boolean {
         // Fit sparse points first; verify every sample before vetoing a window.
         if (size < 480 || mic.all { it.toInt() in -45..45 }) return false
+        val predicted = size - 480 - lastLag
+        if (lastLag >= 0 && predicted >= lastReflection &&
+            verified(predicted, lastDirectGain, predicted-lastReflection, lastReflectedGain)) return true
+        var best = -1
+        var strongest = .80
+        var directDot = 0.0
+        var directPower = 0.0
+        var observed = 0.0
+        for (i in mic.indices step 17) observed += mic[i].toDouble() * mic[i]
+        if (observed == 0.0) return false
         for (start in size - 480 downTo 0) {
             var dot = 0.0
             var power = 0.0
-            var observed = 0.0
             for (i in mic.indices step 17) {
                 val r = sample(start, i)
                 dot += r * mic[i]
                 power += r * r
-                observed += mic[i].toDouble() * mic[i]
             }
-            if (power == 0.0 || observed == 0.0 || dot * dot < .98 * power * observed) continue
-            val gain = dot / power
-            var error = 0.0
-            for (i in mic.indices) {
-                val residual = mic[i] - gain * sample(start, i)
-                error += residual * residual
-                if (error > 45.0 * 45 * mic.size) break
+            if (power == 0.0) continue
+            val score = dot * dot / (power * observed)
+            if (score > strongest) {
+                strongest = score
+                best = start
+                directDot = dot
+                directPower = power
             }
-            if (error <= 45.0 * 45 * mic.size) return true
+        }
+        if (best < 0) return false
+        if (verified(best, directDot / directPower, best, 0.0)) return true
+
+        // A weaker delayed copy models one early reflection. Fit both gains jointly;
+        // never relax the per-slice residual limit to accommodate double talk.
+        for (delay in 1..minOf(576, best)) {
+            val second = best - delay
+            var cross = 0.0
+            var dot = 0.0
+            var power = 0.0
+            for (i in mic.indices step 17) {
+                val r = sample(second, i)
+                cross += r * sample(best, i)
+                dot += r * mic[i]
+                power += r * r
+            }
+            val determinant = directPower * power - cross * cross
+            if (determinant <= .01 * directPower * power) continue
+            val g1 = (directDot * power - dot * cross) / determinant
+            val g2 = (dot * directPower - directDot * cross) / determinant
+            if (kotlin.math.abs(g2) > .5 * kotlin.math.abs(g1)) continue
+            if (g1 * directDot + g2 * dot < .98 * observed) continue
+            if (verified(best, g1, second, g2)) {
+                lastLag = size - 480 - best
+                lastReflection = delay
+                lastDirectGain = g1
+                lastReflectedGain = g2
+                return true
+            }
         }
         return false
+    }
+
+    private fun verified(first: Int, g1: Double, second: Int, g2: Double): Boolean {
+        var energy = 0.0
+        for (i in mic.indices) {
+            val residual = mic[i] - g1 * sample(first, i) - g2 * sample(second, i)
+            energy += residual * residual
+            if (energy > 45.0 * 45 * 80) return false
+            if (i % 80 == 79) energy = 0.0
+        }
+        return true
     }
 
     private fun sample(start: Int, i: Int): Double {
@@ -96,5 +158,5 @@ internal class EchoWindow {
         return if (i % 2 == 0) reference[j].toDouble() else (reference[j] + reference[j + 1]) * .5
     }
 
-    fun clear() { windowTrack = null; filled = 0; mic.fill(0); reference.fill(0) }
+    fun clear() { lastLag = -1; windowTrack = null; filled = 0; mic.fill(0); reference.fill(0) }
 }

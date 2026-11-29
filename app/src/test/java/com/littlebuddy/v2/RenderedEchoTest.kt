@@ -17,7 +17,7 @@ class RenderedEchoTest {
     @Test fun samePlaybackAndDetectorAcrossAcousticConditions() {
         val far = pcm("v2Debug/assets/v2-local-clarify.pcm")
         val near = pcm("androidTest/assets/wake/command-alone.pcm")
-        fun onset(useRef: Boolean, leak: Boolean, talk: Boolean, publishHead: Boolean = true): Int {
+        fun onset(useRef: Boolean, leak: Boolean, talk: Boolean, publishHead: Boolean = true, reflection: Double = 0.0): Int {
             val track = RenderedEcho()
             val window = EchoWindow()
             val vad = SpeechDetector(320,36.0)
@@ -29,8 +29,9 @@ class RenderedEchoTest {
                 val mic = ShortArray(320) { i ->
                     val n = block*320+i
                     val j = n*3/2-1440
+                    val reflected = if (!leak || j<168) 0.0 else reflection*.4*(if(n%2==0)far[j-168].toDouble() else .5*(far[j-168]+far[j-167]))
                     val echo = if (!leak || j<0) 0.0 else .4*(if(n%2==0)far[j].toDouble() else .5*(far[j]+far[j+1]))
-                    (echo+(if(talk)near[n].toInt() else 0)).toInt().coerceIn(-32768,32767).toShort()
+                    (echo+reflected+(if(talk)near[n].toInt() else 0)).toInt().coerceIn(-32768,32767).toShort()
                 }
                 for (part in mic.asList().chunked(64)) {
                     if(window.feed(if(useRef)track else null,part.toShortArray(),part.size,vad) && first<0) first=block
@@ -49,5 +50,8 @@ class RenderedEchoTest {
         assertTrue(nearOnly>=0)
         assertTrue(mixed in nearOnly-1..nearOnly+1)
         assertEquals(baseline,writtenOnly)
+        assertTrue(onset(false,true,false,reflection=.20)>=0)
+        assertEquals(-1,onset(true,true,false,reflection=.20))
+        assertEquals(nearOnly,onset(true,true,true,reflection=.20))
     }
 }
