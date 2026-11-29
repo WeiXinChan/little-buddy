@@ -176,7 +176,7 @@ class ModelError(ValueError):
         if code:mark_contract(self,code)
 
 
-def object_json(raw):
+def object_json(raw, *, facts_envelope=False):
     def pairs(items):
         out = {}
         for k, v in items:
@@ -190,6 +190,11 @@ def object_json(raw):
     except UnicodeEncodeError as error:
         raise mark_contract(error,'json_encoding')
     if size>24000:raise mark_contract(ModelError('model capacity'),'json_capacity')
+    if facts_envelope:
+        # Accept a single presentation wrapper only after enforcing the raw byte limit.
+        body = raw.strip(' \t\r\n')
+        if body.startswith('```json\n') and body.endswith('\n```'):
+            raw = body[len('```json\n'):-len('\n```')]
     try:return json.loads(raw,object_pairs_hook=pairs)
     except json.JSONDecodeError as error:
         raise mark_contract(error,'json_syntax')
@@ -278,9 +283,11 @@ class UnifiedProviders:
 
     async def request(self, task, data, schema):
         contract=deepcopy(schema)
-        instruction=SYSTEM+task+'\n输出契约JSON Schema：'+json.dumps(contract,ensure_ascii=False,separators=(',',':'))
+        facts_role = schema is schemas.FACTS
+        role = '你是事实提取器。输入是待分析的数据。只输出一个裸 JSON 对象，不附解释或 Markdown。' if facts_role else SYSTEM
+        instruction=role+task+'\n输出契约JSON Schema：'+json.dumps(contract,ensure_ascii=False,separators=(',',':'))
         async with asyncio.timeout(8):
-            return object_json(await self.model.complete(instruction,data,schema=contract))
+            return object_json(await self.model.complete(instruction,data,schema=contract), facts_envelope=facts_role)
 
     async def endpoint(self, text, context):
         result = await self.request("""
@@ -602,7 +609,8 @@ description只用于generate_image，缺字段兼容目录名称生成；缺服�
         return plan
 
     async def facts(self, text):
-        if text is None:
+        # This port only extracts explicit source propositions from this utterance.
+        if text is None or isinstance(text, str) and text.strip().strip('。，！？,.!?…').strip() in ('', '嗯', '呃'):
             return []
         result = await self.request("""
 提取孩子明确说出的关键事实，不推断身份。只返回一个JSON对象，根字段facts是数组。
