@@ -155,6 +155,24 @@ class InitialGuess(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(counts,(2,1,1));self.assertFalse(tts)
             self.assertIn(peer.last_failure['kind'],('ModelError','WireError'))
 
+    async def test_unplayed_continued_feedback_repaired_once_only_for_quality(self):
+        ok=dict(allow=True,quality=True)
+        low=dict(allow=True,quality=False)
+        deny=dict(allow=False,quality=True)
+        first=dict(candidate(),action='continue',sentences=['猜一猜。','再想想。'])
+        fixed=dict(candidate(),action='continue',sentences=['它有两只长耳朵。'])
+        for reviews, expected, plans in (
+            ([ok,low,ok],fixed['sentences'],2),
+            ([ok,low,low],[],2),
+            ([ok,deny],[],1),
+            ([ok,ok,low],first['sentences'][:1],1),
+        ):
+            peer,_,spoken,counts=await self.scenario(active=True,query='大象',first=first,
+                                                     replacement=fixed,reviews=reviews)
+            self.assertEqual(spoken,expected)
+            self.assertEqual(counts,(plans,1,len(reviews)))
+            self.assertEqual(peer.session.secrets,{'answer':'兔子'})
+
     async def test_segment_quality_denial_does_not_regenerate(self):
         first=candidate();first['sentences']=['第一条线索。','第二条线索。']
         peer,calls,tts,counts=await self.scenario(first=first,reviews=[{'allow':True,'quality':True},{'allow':True,'quality':False}])
