@@ -584,16 +584,8 @@ internal class VoiceClient(private val handler: Handler, private val status: (St
             "failure" -> {
                 if (childBlocked) { fail("management"); return }
                 if (event.has("local_help")) {
-                    if (event.optString("code") != "safety") return
-                    val help = runCatching {
-                        val value = event.getJSONObject("local_help")
-                        if (value.keys().asSequence().toSet() != setOf("v", "prompt_id", "reason") ||
-                            event.getLong("revision") != gate.revision) null
-                        else helpScope.accept(event.getString("session"), event.getLong("turn"), epoch, gate.revision,
-                            value.getInt("v"), value.getString("prompt_id"), value.getString("reason"))
-                    }.getOrNull() ?: return // stale/malformed help must not close or lend authority to a newer turn
-                    PinDiagnostic.runtime(PinDiagnostic.RuntimeEvent(PinDiagnostic.RuntimeStage.CLIENT_FAIL,diagnosticScope,
-                        source=PinDiagnostic.FailSource.SERVER_SAFETY,wire=wireKind,point=wirePoint))
+                    val help = helpScope.acceptLocalHelpFailure(event, epoch, gate.revision, diagnosticScope)
+                        ?: return
                     deliveringSafety=true
                     try { interrupt(); status("failure"); localHelp(help) }
                     finally { deliveringSafety=false }
@@ -764,3 +756,25 @@ internal class VoiceClient(private val handler: Handler, private val status: (St
 
 /** A fresh SSH/socket-factory instance for one resumed authenticated transport. */
 internal class VoiceTransport(val http:OkHttpClient,val close:()->Unit)
+
+/** Emit the existing failure row only after the bound session accepts this one-shot help. */
+internal fun LocalHelpScope.acceptLocalHelpFailure(event: JSONObject, epoch: Long, revision: Long,
+    scope: PinDiagnostic.Scope): LocalHelpReason? {
+    if (event.optString("code", "") != "safety" || event.optLong("epoch", -1) != epoch ||
+        event.optLong("revision", -1) != revision) return null
+    return runCatching {
+        val value = event.getJSONObject("local_help")
+        if (value.keys().asSequence().toSet() != setOf("v", "prompt_id", "reason")) return null
+        val turn = event.getLong("turn")
+        val reason = accept(event.getString("session"), turn, epoch, revision,
+            value.getInt("v"), value.getString("prompt_id"), value.getString("reason")) ?: return null
+        val label = when (reason) {
+            LocalHelpReason.CONTENT_BLOCKED -> PinDiagnostic.HelpReason.CONTENT_BLOCKED
+            LocalHelpReason.REVIEW_UNAVAILABLE -> PinDiagnostic.HelpReason.REVIEW_UNAVAILABLE
+        }
+        PinDiagnostic.runtime(PinDiagnostic.RuntimeEvent(PinDiagnostic.RuntimeStage.CLIENT_FAIL, scope,
+            source=PinDiagnostic.FailSource.SERVER_SAFETY, wire=PinDiagnostic.WireKind.FAILURE,
+            point=PinDiagnostic.WirePoint.DISPATCH, acceptedHelp=PinDiagnostic.AcceptedHelp(label, epoch, turn, revision)))
+        reason
+    }.getOrNull()
+}

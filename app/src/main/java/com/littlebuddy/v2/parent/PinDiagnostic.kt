@@ -29,6 +29,9 @@ internal object PinDiagnostic {
     enum class FailSource { NONE, RECEIVE_PROTOCOL, PLAYBACK_PUMP, ROUTE, BACKPRESSURE, LIFECYCLE, MANAGEMENT, EXPIRED, INCOMPATIBLE, NETWORK, CLOSED, RELEASE, SERVER_TIMEOUT, SERVER_QUOTA, SERVER_VOICE, SERVER_SAFETY, SERVER_AUTH, SERVER_UNAVAILABLE, SERVER_UNKNOWN, INPUT_WAIT, OTHER }
     enum class WireKind { NONE, UNPARSED, SCOPE, OPEN, BOUND, AUDIO, DECISION, REVOKE, IMAGE, MANAGEMENT, FAILURE, SESSION_END, OTHER }
     enum class WirePoint { NONE, ENVELOPE, JSON_PARSE, DISPATCH, SCOPE_BIND, PLAYER_BIND, AUDIO_VALIDATE, AUDIO_ENQUEUE, UNKNOWN_EVENT }
+    enum class HelpReason { CONTENT_BLOCKED, REVIEW_UNAVAILABLE }
+    data class AcceptedHelp(val reason: HelpReason, val epoch: Long,
+        val turn: Long, val revision: Long)
     data class RuntimeEvent(val stage:RuntimeStage,val scope:Scope,val source:FailSource=FailSource.NONE,
         val wire:WireKind=WireKind.NONE,val point:WirePoint=WirePoint.NONE,val cancelled:Boolean=false,
         val allowed:Boolean=false,val stopRequested:Boolean=false,val nativeReleased:Boolean=false,val workerJoined:Boolean=false,
@@ -43,7 +46,7 @@ internal object PinDiagnostic {
         val capturePort:CapturePortKind=CapturePortKind.UNKNOWN,val consumerState:ConsumerState=ConsumerState.UNKNOWN,
         val consumerReason:ConsumerReason=ConsumerReason.NONE,val errorKind:Reason=Reason.OTHER_ERROR,val errorSite:Reason=Reason.SITE_UNKNOWN,
         val ledgerReads:Long=-1,val prefixPosition:Long=-1,val lastReadCount:Int=-1,val positiveReads:Long=0,val zeroReads:Long=0,
-        val inputSerial:Long=0,val sealedSerial:Long=0,val readStep:CaptureReadStep=CaptureReadStep.NONE)
+        val inputSerial:Long=0,val sealedSerial:Long=0,val readStep:CaptureReadStep=CaptureReadStep.NONE, val acceptedHelp:AcceptedHelp?=null)
     private val activitySequence=java.util.concurrent.atomic.AtomicLong()
     fun nextActivity()=activitySequence.incrementAndGet()
     @Volatile private var runtimeSink:((RuntimeEvent)->Unit)?=null
