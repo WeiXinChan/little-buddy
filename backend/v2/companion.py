@@ -545,6 +545,7 @@ description只用于generate_image，缺字段兼容目录名称生成；缺服�
             old.get('guess_role') in (None,'setter','guesser') and
             plan['tools']==[] and plan['secrets']=={} and catalogue_view(text,context.get('image_catalog')) is None):
             del plan['guess_role']
+            plan['_outside_role_projected']=True
         if 'guess_role' in plan and (plan['mode']!='guess' or plan['guess_role'] not in ('setter','guesser')):
             fault=mark_contract(ModelError('plan'),'plan_guess_role')
             fault.role_detail='role_outside_guess' if plan['mode']!='guess' else 'invalid_proposed_role'

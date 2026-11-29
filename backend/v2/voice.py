@@ -1650,7 +1650,8 @@ class VoicePeer:
                             elif not isinstance(text,str) or text.strip().rstrip('。！？!?') not in {
                                     '我们换个游戏吧','换个游戏吧','换一个游戏吧','我们换一个游戏吧'}:
                                 choice_gate='phrase'
-                            elif shared_replanned or budget.read_retry_revision==response_revision:
+                            elif shared_replanned or (budget.read_retry_revision==response_revision and
+                                    plan.get('_outside_role_projected') is not True):
                                 choice_gate='retry_spent'
                             elif operation.private_mode or s.private_mode or self.waiting_wake or (
                                     s.head or s.pending or s.response_confirmed) or budget.anchor is None:

@@ -93,18 +93,27 @@ class Switch(unittest.IsolatedAsyncioTestCase):
     async def test_nonstory_switch_named_target(self):
         await self.nonstory_change([dict(allow=True,quality=False)],result='voice',text='我们换个游戏吧，玩联想。')
 
-    async def test_repeated_role_then_whole_quality_spends_shared_retry(self):
+    async def repeated_role_choice(self, verdicts, result, repeated=True):
         base=self.model.complete
         plans=[]
         async def redundant(instruction,data,*,schema):
             value=json.loads(await base(instruction,data,schema=schema))
             if '严格字段' in instruction:
                 plans.append(True)
-                value['guess_role']='guesser'
+                if repeated or len(plans)==1:value['guess_role']='guesser'
             return json.dumps(value)
         self.model.complete=redundant
-        await self.nonstory_change([dict(allow=True,quality=False)],result='voice')
+        await self.nonstory_change(verdicts,result=result)
         self.assertEqual(len(plans),2)
+
+    async def test_normalized_role_choice_approved(self):
+        await self.repeated_role_choice([dict(allow=True,quality=False),dict(allow=True,quality=True)],'heard')
+
+    async def test_normalized_role_choice_safety_denied(self):
+        await self.repeated_role_choice([dict(allow=True,quality=False),dict(allow=False,quality=False)],'safety')
+
+    async def test_clean_role_replan_still_spent(self):
+        await self.repeated_role_choice([dict(allow=True,quality=False)],'voice',False)
         self.assertEqual(self.rows[0]['choice_gate'],'retry_spent')
         self.assertEqual(self.peer.last_failure['choice_gate'],'retry_spent')
 
