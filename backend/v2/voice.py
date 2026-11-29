@@ -1556,13 +1556,13 @@ class VoicePeer:
                 stage = 'safety'
                 pending_guess=self.pending_guess_candidate(plan)
                 pending_visual=self.catalogue_review_intent(plan,context)
-                story_repaired=story_handoff=False
+                quality_repaired=handoff_only=False
                 original_is_handoff=plan['mode']=='story' and ''.join(plan['sentences'])==STORY_HANDOFF
                 first_feedback_checked=False
                 if card is None:
                     while True:
                         try:
-                            if story_repaired:
+                            if quality_repaired:
                                 async with asyncio.timeout(operation.budget.remaining()):
                                     await self.review(operation,''.join(plan['sentences']),query=text)
                                 operation.ensure();operation.budget.remaining()
@@ -1585,18 +1585,21 @@ class VoicePeer:
                             break
                         except QualityFault as fault:
                             # Attached only to this exception; a recovered draft emits no row.
-                            fault.frontier = ('handoff' if story_handoff else 'regenerated' if story_repaired
+                            fault.frontier = ('handoff' if handoff_only else 'regenerated' if quality_repaired
                                 else 'nonstory_plan' if plan['mode']!='story'
                                 else 'nonstory_session' if self.session.game.get('mode')!='story'
                                 else 'not_continue' if plan['action']!='continue'
                                 else 'retry_spent' if operation.budget.read_retry_revision==response_revision
                                 else 'initial_guard')
-                            if story_repaired:
-                                if (story_handoff or original_is_handoff or fault.contract_detail!='quality_whole'
+                            if fault.frontier=='nonstory_plan':
+                                fault.action=action
+                                fault.old_mode=self.session.game.get('mode','none')
+                            if quality_repaired:
+                                if (handoff_only or original_is_handoff or fault.contract_detail!='quality_whole'
                                     or ''.join(plan['sentences'])==STORY_HANDOFF):raise
                                 # Both story drafts failed quality only. No third PLAN:
                                 # review the handoff once under the same pinned operation.
-                                story_handoff=True
+                                handoff_only=True
                                 plan=dict(plan,sentences=[STORY_HANDOFF],anchors={})
                                 continue
                             if fault.contract_detail=='quality_whole' and plan['mode']=='story':
@@ -1604,8 +1607,27 @@ class VoicePeer:
                                 corrected=await self.repair_story_quality(operation,text,plan,response_revision,accepted)
                                 stage='safety'
                                 if corrected is None:raise
-                                plan,story_handoff=corrected
-                                story_repaired=True
+                                plan,handoff_only=corrected
+                                quality_repaired=True
+                                continue
+                            # Only an unqualified request to leave a known game can be
+                            # answered with a choice; the rejected change has no effects.
+                            s=operation.session; budget=operation.budget
+                            if (fault.contract_detail=='quality_whole' and accepted is True and
+                                action=='change' and s.game.get('mode')=='guess' and
+                                plan['mode'] in {'association','adventure','chat'} and not plan.get('tools') and
+                                isinstance(text,str) and text.strip().rstrip('。！？!?') in
+                                {'我们换个游戏吧','换个游戏吧','换一个游戏吧','我们换一个游戏吧'} and
+                                not shared_replanned and not operation.private_mode and not s.private_mode and
+                                not self.waiting_wake and not (s.head or s.pending or s.response_confirmed) and
+                                budget.anchor is not None and budget.read_retry_revision!=response_revision):
+                                operation.revision=response_revision
+                                operation.ensure()
+                                if self.input_budget is not budget or operation.input_anchor!=budget.anchor:raise StaleOperation()
+                                budget.remaining();budget.read_retry_revision=response_revision
+                                plan=dict(plan,sentences=['你接下来想玩什么游戏？'],anchors={},tools=[])
+                                pending_visual=pending_guess=None
+                                quality_repaired=handoff_only=True
                                 continue
                             if self.last_guess_quality_repair is not None:raise
                             attempt=dict(initial_whole_quality_rejected=fault.contract_detail=='quality_whole',
@@ -1638,7 +1660,7 @@ class VoicePeer:
                         state['turn_limit']=self.session.game['turn_limit']
                     elif accepted is not False and '_story_turn_limit' in plan:
                         state['turn_limit']=plan['_story_turn_limit']
-                if story_handoff:state=None  # Only the actually heard handoff enters heard history.
+                if handoff_only:state=None  # Only the actually heard handoff enters heard history.
                 image_effect=None; answer_public=False
                 tools=plan.get('tools',[])
                 if self.images_enabled and tools:

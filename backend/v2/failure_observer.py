@@ -14,6 +14,9 @@ STAGES=frozenset({'asr','endpoint','bind','input_policy','plan','facts','fact_co
 
 FRONTIERS=frozenset({'initial_guard','nonstory_plan','nonstory_session','not_continue','retry_spent','regenerated','handoff'})
 
+PLAN_ACTIONS=frozenset({'change','continue','leave','end','handoff','private'})
+GAME_MODES=frozenset({'guess','story','adventure','association','chat','none'})
+
 def metadata(stage,error):
     # Explicit class mapping: never serialize an arbitrary class name/message.
     from backend.v2.voice import VoiceFault,WireError
@@ -32,6 +35,9 @@ def metadata(stage,error):
     row=dict(stage=enum(stage,STAGES),kind=kinds.get(type(error),'unknown'),contract=contract)
     if type(error) is QualityFault and detail=='quality_whole':
         row['frontier']=enum(getattr(error,'frontier',None),FRONTIERS)
+        if row['frontier']=='nonstory_plan':
+            row['action']=enum(getattr(error,'action',None),PLAN_ACTIONS)
+            row['old_mode']=enum(getattr(error,'old_mode',None),GAME_MODES)
     if type(error) is SafetyFault:
         row['safety_reason'] = enum(error.reason, REASONS)
     if detail!='unknown':row['detail']=detail
@@ -87,6 +93,8 @@ class PeerFailures:
                        peer=self.ordinal,record=self.records+1,turn=number(s.turn),epoch=number(peer.epoch),revision=number(peer.revision),elapsed_ms=min(900000,max(0,round((now-window.started)*1000))))
             if clean['kind']=='QualityFault' and clean['detail']=='quality_whole':
                 clean['frontier']=enum('frontier',FRONTIERS)
+                if clean['frontier']=='nonstory_plan':
+                    clean.update(action=enum('action',PLAN_ACTIONS),old_mode=enum('old_mode',GAME_MODES))
             if clean['kind'] == 'SafetyFault':
                 clean['safety_reason'] = enum('safety_reason', REASONS)
             self.records+=1;window.records+=1
