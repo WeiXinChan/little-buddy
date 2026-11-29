@@ -59,7 +59,7 @@ internal class VoiceClient(private val handler: Handler, private val status: (St
             childBlocked || managementPending || !managementState.mediaAllowed || continuation.waiting ||
             rejectedWriteDeadline != null || !cancelClarification()) return false
         val serial = inputSerial
-        interrupt()
+        interrupt(diagnosticCause=PinDiagnostic.OutputCause.CAPTURE_STALE)
         if (!active || inputSerial == serial) return false
         gate.managementWaiting(gate.revision)
         isAwake = false
@@ -205,7 +205,17 @@ internal class VoiceClient(private val handler: Handler, private val status: (St
         { version -> val seq=sequence;if(send("seal", "revision" to version)){phase(ClientPhase.SEAL_SENT,version,seq=seq); sentInputSamples=0; inputSerial++} ; outputBusy = true;status("thinking") },
         { send("wake_solo", "age_ms" to (15000L - (gateDeadline() - SystemClock.elapsedRealtime()))); outputBusy = true;status("thinking") },
         { send("thinking_prompt", "revision" to gateVersion()); status("waiting_thinking") },
-        { isAwake = false; idleSerial++; interrupt(); status("wake") })
+        { isAwake = false; idleSerial++; interrupt(diagnosticCause=PinDiagnostic.OutputCause.INPUT_IDLE); status("wake") })
+    private fun controlReceipt(cause:PinDiagnostic.OutputCause) {
+        PinDiagnostic.runtime(PinDiagnostic.RuntimeEvent(PinDiagnostic.RuntimeStage.OUTPUT_CONTROL,stopScope,
+            outputCause=cause,controlEpoch=epoch,controlRevision=gate.revision,controlSeq=sequence,
+            protocolReady=compatible,bindingPresent=player.binding!=null,outputSuspended=player.suspended))
+    }
+    private fun closeReceipt(code:Int?,callback:PinDiagnostic.CloseCallback) {
+        PinDiagnostic.runtime(PinDiagnostic.RuntimeEvent(PinDiagnostic.RuntimeStage.SOCKET_CLOSE,stopScope,
+            closePresent=code!=null,closeKind=PinDiagnostic.closeKind(code),closeCallback=callback,
+            protocolReady=compatible,controlEpoch=epoch,controlRevision=gate.revision,controlSeq=sequence))
+    }
     private fun gateDeadline(): Long = gate.responseDeadline
     private fun gateVersion(): Long = gate.revision
     private fun inputEyeStatus()=gate.endpointCompletion?.eyeStatus() ?: "listening"
@@ -332,6 +342,7 @@ internal class VoiceClient(private val handler: Handler, private val status: (St
             } }
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
                 handler.post { if (socket === webSocket && active) {
+                    closeReceipt(null,PinDiagnostic.CloseCallback.FAILURE)
                     PinDiagnostic.runtimeError(PinDiagnostic.Stage.WSS,t)
                     if(response?.code==401 || response?.code==403)
                         PinDiagnostic.event(PinDiagnostic.Stage.WSS,PinDiagnostic.Reason.AUTH_DENIED)
@@ -346,6 +357,7 @@ internal class VoiceClient(private val handler: Handler, private val status: (St
             }
             override fun onClosing(webSocket:WebSocket,code:Int,reason:String) {
                 handler.post { if(socket===webSocket && active) {
+                    closeReceipt(code,PinDiagnostic.CloseCallback.CLOSING)
                     if(continuation.waiting){resumeFailed("closed",false);return@post}
                     transportRetirement=TransportRetirement.admit(webSocket,socket,active && compatible && requiredContract!=null,mayRetireTransport(),closeCode=code)
                     fail("closed")
@@ -353,6 +365,7 @@ internal class VoiceClient(private val handler: Handler, private val status: (St
             }
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
                 handler.post { if (socket === webSocket && active) {
+                    closeReceipt(code,PinDiagnostic.CloseCallback.CLOSED)
                     if(continuation.waiting){resumeFailed("closed",false);return@post}
                     transportRetirement=TransportRetirement.admit(webSocket,socket,active && compatible && requiredContract!=null,mayRetireTransport(),closeCode=code)
                     fail("closed")
@@ -521,6 +534,7 @@ internal class VoiceClient(private val handler: Handler, private val status: (St
                 when (event.getString("meaning")) {
                 "noise", "backchannel" -> {
                     gate.noResponseExpected()
+                    controlReceipt(PinDiagnostic.OutputCause.SERVER_NOISE)
                     if (player.suspended) player.resumeConfirmedNoise()
                     send("resume_noise"); outputBusy = player.hasPending
                 }
@@ -532,7 +546,7 @@ internal class VoiceClient(private val handler: Handler, private val status: (St
                     val resolvedRevision=event.getLong("revision")
                     val originalDeadline=gate.responseDeadline
                     if(gate.unrecognized(resolvedRevision)) {
-                        interrupt() // Original mute/stop/release, epoch/sequence migration and server stop.
+                        interrupt(diagnosticCause=PinDiagnostic.OutputCause.SERVER_UNKNOWN) // Original mute/stop/release, epoch/sequence migration and server stop.
                         if(active && !childBlocked && permitted() && !quarantined && epoch==resolvedEpoch+1 && gate.revision==resolvedRevision) {
                             try{phases?.event(ClientPhase.INPUT_UNRECOGNIZED,resolvedEpoch,resolvedRevision,
                                 gate.capturedLastSpeechBootMs,wireRevision=resolvedRevision)}catch(_:Throwable){}
@@ -545,8 +559,8 @@ internal class VoiceClient(private val handler: Handler, private val status: (St
                         }
                     }
                 }
-                "new_turn" -> interrupt(event.optString("intent", ""),preservePublicImage=true,preserveContinuation=true)
-                "stop" -> { gate.noResponseExpected(); interrupt() }
+                "new_turn" -> interrupt(event.optString("intent", ""),preservePublicImage=true,preserveContinuation=true,diagnosticCause=PinDiagnostic.OutputCause.SERVER_NEW_TURN)
+                "stop" -> { gate.noResponseExpected(); interrupt(diagnosticCause=PinDiagnostic.OutputCause.SERVER_STOP) }
                 else -> status("clarify") // Unknown recognition never resumes audio.
             }
             }
@@ -558,7 +572,7 @@ internal class VoiceClient(private val handler: Handler, private val status: (St
                     clarificationStopReceipt == localTicket && player.binding == null && !childBlocked
                 clarificationStopReceipt = null
                 phases?.clear(); images?.outputRevoked()
-                if (!ownReceipt) player.stop()
+                if (!ownReceipt) {controlReceipt(PinDiagnostic.OutputCause.SERVER_REVOKE);player.stop()}
                 ackIdentity = null; hideImage()
             }
             "volume" -> {
@@ -633,7 +647,7 @@ internal class VoiceClient(private val handler: Handler, private val status: (St
                     val help = helpScope.acceptLocalHelpFailure(event, epoch, gate.revision, stopScope)
                         ?: return
                     deliveringSafety=true
-                    try { interrupt(); status("failure"); localHelp(help) }
+                    try { interrupt(diagnosticCause=PinDiagnostic.OutputCause.SAFETY); status("failure"); localHelp(help) }
                     finally { deliveringSafety=false }
                 } else {
                     val classification=ServerFailure.classify(event.optString("code"))
@@ -717,7 +731,7 @@ internal class VoiceClient(private val handler: Handler, private val status: (St
             samples.fill(0)
             dropUntilQuiet=true
             gate.discardOverlong()
-            interrupt() // Existing ordered epoch/stop barrier clears the peer capture without a forced seal.
+            interrupt(diagnosticCause=PinDiagnostic.OutputCause.INPUT_CAPACITY) // Existing ordered epoch/stop barrier clears the peer capture without a forced seal.
             if(active && permitted() && !childBlocked)status("listening")
             return
         }
@@ -748,10 +762,12 @@ internal class VoiceClient(private val handler: Handler, private val status: (St
     fun candidate() {
         if (childBlocked || !cancelClarification()) return
         if (player.binding != null && !player.suspended) {
+            controlReceipt(PinDiagnostic.OutputCause.SPEECH_CANDIDATE)
             images?.inputChanged(); player.suspendOutput(); send("suspend")
         }
     }
-    fun interrupt(intent: String = "", preservePublicImage: Boolean = false,preserveContinuation:Boolean=false) {
+    fun interrupt(intent: String = "", preservePublicImage: Boolean = false,preserveContinuation:Boolean=false,diagnosticCause:PinDiagnostic.OutputCause=PinDiagnostic.OutputCause.GENERIC) {
+        controlReceipt(diagnosticCause)
         if(preserveContinuation && continuation.followingRevision==gate.revision)continuation.discardOffer()
         else {continuation.clear();continuedDeadline=null}
         resumeFrame=null;resumeAuthority=null;resumeScope=null
@@ -797,6 +813,7 @@ internal class VoiceClient(private val handler: Handler, private val status: (St
         return quiet
     }
     fun close() {
+        controlReceipt(PinDiagnostic.OutputCause.CLIENT_CLOSE)
         PinDiagnostic.runtime(PinDiagnostic.RuntimeEvent(PinDiagnostic.RuntimeStage.CLIENT_CLOSE_BEGIN,stopScope))
         phases?.clear()
         managementState.close(); entryGate.clear(); childVolume.clear(); childBlocked=true; managementPending=false

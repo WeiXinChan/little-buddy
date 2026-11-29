@@ -16,8 +16,19 @@ internal object PinDiagnostic {
     data class Scope(val activity:Long=0,val transport:Long=0,val capture:Long=0)
     enum class RuntimeStage { ACTIVITY_CREATE, ACTIVITY_RESUME, ACTIVITY_PAUSE, ACTIVITY_FOCUS_GAIN, ACTIVITY_FOCUS_LOSS, ACTIVITY_NEW_INTENT,
         EXPIRY_CAPTURE_RETRY, RECOVERY_LOCAL, RECOVERY_CONNECT, RECOVERY_BIND, RECOVERY_IMPORTED, RECOVERY_HOLD, SERVICE_CUE_BEGIN, SERVICE_CUE_HEAD, SERVICE_CUE_END, SERVICE_CUE_CANCEL,
-        INPUT_PROBE, ENDPOINT_DECISION, INPUT_DEADLINE, INPUT_WAIT_EXPIRED, RESUME_OFFER, RESUME_BEGIN, RESUME_ACCEPTED, RESUME_REJECTED, CAPTURE_BUFFER, CAPTURE_OPERATION, WAKE_ACCEPTED, SESSION_END, CLIENT_FAIL, CLIENT_CLOSE_BEGIN, CLIENT_CLOSE_END, TRANSPORT_RETIRE, CAPTURE_START, CAPTURE_CANCEL,
+        SOCKET_CLOSE, OUTPUT_CONTROL, INPUT_PROBE, ENDPOINT_DECISION, INPUT_DEADLINE, INPUT_WAIT_EXPIRED, RESUME_OFFER, RESUME_BEGIN, RESUME_ACCEPTED, RESUME_REJECTED, CAPTURE_BUFFER, CAPTURE_OPERATION, WAKE_ACCEPTED, SESSION_END, CLIENT_FAIL, CLIENT_CLOSE_BEGIN, CLIENT_CLOSE_END, TRANSPORT_RETIRE, CAPTURE_START, CAPTURE_CANCEL,
         CAPTURE_STOP_BEGIN, CAPTURE_STOP_END, CAPTURE_FAILURE, CAPTURE_RELEASE, WORKER_JOINED, FAILURE_UI_APPLY, FAILURE_UI_RETIRED }
+    enum class CloseKind { ABSENT, NORMAL, GOING_AWAY, PROTOCOL, UNSUPPORTED, INVALID_DATA, POLICY, TOO_LARGE, EXTENSION, INTERNAL, RESTART, TRY_AGAIN, NO_STATUS, ABNORMAL, TLS, OTHER }
+    enum class CloseCallback { CLOSING, CLOSED, FAILURE }
+    enum class OutputCause { GENERIC, SPEECH_CANDIDATE, SERVER_UNKNOWN, SERVER_NEW_TURN, SERVER_STOP, SERVER_REVOKE, SERVER_NOISE, CAPTURE_STALE, INPUT_IDLE, INPUT_CAPACITY, INPUT_WAIT, SAFETY, CLIENT_CLOSE }
+    fun closeKind(code:Int?):CloseKind=when(code) {
+        null->CloseKind.ABSENT;1000->CloseKind.NORMAL;1001->CloseKind.GOING_AWAY;1002->CloseKind.PROTOCOL
+        1003->CloseKind.UNSUPPORTED;1007->CloseKind.INVALID_DATA;1008->CloseKind.POLICY;1009->CloseKind.TOO_LARGE
+        1010->CloseKind.EXTENSION;1011->CloseKind.INTERNAL;1012->CloseKind.RESTART;1013->CloseKind.TRY_AGAIN
+        1005->CloseKind.NO_STATUS;1006->CloseKind.ABNORMAL;1015->CloseKind.TLS;else->CloseKind.OTHER
+    }
+    /** Closed enums/booleans/numeric scope only; never accept a close reason or intent string. */
+    fun controlFields(e:RuntimeEvent):String = "close_present=${e.closePresent} close_kind=${e.closeKind.name} close_callback=${e.closeCallback.name} protocol_ready=${e.protocolReady} output_cause=${e.outputCause.name} control_epoch=${e.controlEpoch} control_revision=${e.controlRevision} control_seq=${e.controlSeq} binding_present=${e.bindingPresent} output_suspended=${e.outputSuspended}"
     enum class RetireCause { PAUSE, FOCUS_LOSS, DESTROY, PERMISSION_DENIED, MANAGEMENT_RETURN, MANAGEMENT_DEAD, SECURITY_REVOKED, EXIT_CAPTURE_FAILURE, SESSION_END, SESSION_EXPIRED, DURATION_LIMIT, INPUT_WAIT, TECHNICAL, LOCAL_HELP }
     enum class InputExpiryOrigin { NONE, PUMP, ENDPOINT, DECISION }
     enum class InputDecision { NONE, COMPLETE, INCOMPLETE, THINKING }
@@ -47,7 +58,9 @@ internal object PinDiagnostic {
         val capturePort:CapturePortKind=CapturePortKind.UNKNOWN,val consumerState:ConsumerState=ConsumerState.UNKNOWN,
         val consumerReason:ConsumerReason=ConsumerReason.NONE,val errorKind:Reason=Reason.OTHER_ERROR,val errorSite:Reason=Reason.SITE_UNKNOWN,
         val ledgerReads:Long=-1,val prefixPosition:Long=-1,val lastReadCount:Int=-1,val positiveReads:Long=0,val zeroReads:Long=0,
-        val inputSerial:Long=0,val sealedSerial:Long=0,val readStep:CaptureReadStep=CaptureReadStep.NONE, val acceptedHelp:AcceptedHelp?=null, val retireCause:RetireCause?=null, val technicalReason:Reason?=null)
+        val inputSerial:Long=0,val sealedSerial:Long=0,val readStep:CaptureReadStep=CaptureReadStep.NONE, val closePresent:Boolean=false,val closeKind:CloseKind=CloseKind.ABSENT,val closeCallback:CloseCallback=CloseCallback.FAILURE,
+        val protocolReady:Boolean=false,val outputCause:OutputCause=OutputCause.GENERIC,val controlEpoch:Long=-1,val controlRevision:Long=-1,val controlSeq:Long=-1,val bindingPresent:Boolean=false,val outputSuspended:Boolean=false,
+        val acceptedHelp:AcceptedHelp?=null, val retireCause:RetireCause?=null, val technicalReason:Reason?=null)
     // Installed only by the private diagnostic adapter during an explicitly enabled test.
     @Volatile var inputWindowUntilNs = 0L
     @Volatile var inputSummary: ((String) -> Unit)? = null
@@ -227,7 +240,7 @@ internal class ConfigurationFailure(val stage:ConfigurationDiagnostic.Stage,val 
 
 /** Independent phase/terminal/operation reservations INSIDE the original256-row cap. */
 internal class ConfigurationEventBudget(configurationOnly:Boolean) {
-    private val general=AtomicInteger(if(configurationOnly)42 else 138)
+    private val general=AtomicInteger(if(configurationOnly)26 else 122)
     private val configuration=if(configurationOnly)AtomicInteger(96) else null
     private fun admit(counter:AtomicInteger)=counter.getAndUpdate { if(it>0)it-1 else 0 }>0
     private val failure=AtomicInteger(2)
@@ -251,6 +264,8 @@ internal class ConfigurationEventBudget(configurationOnly:Boolean) {
         else if (event.stage in stopStages && firstStop(event.scope)) true
         else general()
     }
+    private val control=AtomicInteger(16)
+    fun control()=admit(control)
     fun failure()=admit(failure)
     private val critical=AtomicInteger(16)
     private val operation=AtomicInteger(32)
