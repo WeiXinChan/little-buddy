@@ -25,3 +25,14 @@ class Handshake(unittest.IsolatedAsyncioTestCase):
     async def test_negative_control_wrong_normal_contract_is_detected(self):
         with patch('backend.v2.voice.CONTRACT','v1'):
             with self.assertRaises(AssertionError):await self.scope()
+
+    async def test_only_client_stop_revoke_carries_its_receipt(self):
+        socket = Socket()
+        peer = VoicePeer(socket, object(), object())
+        peer.session.interrupt()  # An independent revoke already awaits dispatch.
+        await peer.handle(json.dumps(dict(v=2, type='stop', epoch=1, seq=0, intent='')))
+        revokes = [event for event in socket.events if event['type'] == 'revoke']
+        self.assertEqual(revokes, [
+            dict(v=2, type='revoke', epoch=1),
+            dict(v=2, type='revoke', epoch=1, stop_seq=0),
+        ])

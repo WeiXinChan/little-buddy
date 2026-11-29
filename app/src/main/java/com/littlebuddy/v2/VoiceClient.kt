@@ -143,6 +143,7 @@ internal class VoiceClient(private val handler: Handler, private val status: (St
     private var nativeTrackSequence=0L
     private var localSequence=0L
     private var localTicket:Long?=null
+    private var clarificationStopReceipt: Long? = null
     private fun cancelClarification():Boolean {
         if(localTicket==null)return true
         localTicket=null
@@ -164,7 +165,7 @@ internal class VoiceClient(private val handler: Handler, private val status: (St
             check(SystemClock.elapsedRealtime()<deadline) // original admission; loading cannot renew it
             if(!isAwake || !active || childBlocked || !permitted() || quarantined || !managementState.mediaAllowed ||
                 epoch!=expectedEpoch || gate.revision!=version)return
-            localTicket=ticket;outputBusy=true
+            localTicket=ticket;clarificationStopReceipt=ticket;outputBusy=true
             player.clarify(ticket,pcm,
                 onHead={if(current())phase(ClientPhase.LOCAL_CLARIFY_HEAD)},
                 onFinished={if(current()){
@@ -528,7 +529,17 @@ internal class VoiceClient(private val handler: Handler, private val status: (St
                 else -> status("clarify") // Unknown recognition never resumes audio.
             }
             }
-            "revoke" -> { phases?.clear();images?.outputRevoked(); player.stop(); ackIdentity = null; hideImage() }
+            "revoke" -> {
+                // interrupt already released the old track before sending seq=0 in the new epoch.
+                // Only its one authenticated receipt may coexist with this local prompt.
+                val stopSeq = if (event.has("stop_seq")) event.get("stop_seq") else null
+                val ownReceipt = (stopSeq == 0 || stopSeq == 0L) && localTicket != null &&
+                    clarificationStopReceipt == localTicket && player.binding == null && !childBlocked
+                clarificationStopReceipt = null
+                phases?.clear(); images?.outputRevoked()
+                if (!ownReceipt) player.stop()
+                ackIdentity = null; hideImage()
+            }
             "volume" -> {
                 if(!imageScopeCurrent(event) || wireInt(event,"control_v")!=1 || !managementState.mediaAllowed ||
                     SystemClock.elapsedRealtime()>=gate.responseDeadline) return

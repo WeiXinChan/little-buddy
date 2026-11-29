@@ -115,11 +115,12 @@ class Session:
         except (TypeError, ValueError):
             return False
 
-    def _revoke(self):
+    def _revoke(self, *, stop_seq=None):
         if len(self.commands) + len(self.tasks) + 1 > 128:
             raise BufferError("drain control commands before more mutations")
         self.output += 1
-        self.commands.append(('mute_flush', self.output))
+        command = ('mute_flush', self.output)
+        self.commands.append(command if stop_seq is None else (*command, stop_seq))
         for task in self.tasks:
             self.commands.append(('cancel_release', task))
         self.tasks.clear()
@@ -171,9 +172,9 @@ class Session:
         self.response_confirmed = self.response_expired = False
         self.progress_deadline = 0
 
-    def interrupt(self):
+    def interrupt(self, *, stop_seq=None):
         if self._live():
-            self._revoke()
+            self._revoke(stop_seq=stop_seq)
 
     def pause_management(self):
         if not self._live() or self.management_paused:return False
