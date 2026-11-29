@@ -93,6 +93,44 @@ class Switch(unittest.IsolatedAsyncioTestCase):
     async def test_nonstory_switch_named_target(self):
         await self.nonstory_change([dict(allow=True,quality=False)],result='voice',text='我们换个游戏吧，玩联想。')
 
+    async def test_repeated_extraneous_role_switch_then_long_ordinary(self):
+        base=self.model.complete
+        self.model.next_plan=dict(action='change',mode='association',rules='轮流联想',roles=[],secrets={},
+                                  sentences=['我们轮流说想到的事物。'],anchors={},tools=[])
+        counts=[];reviewed=[]
+        async def model(i,d,*,schema):
+            value=json.loads(await base(i,d,schema=schema))
+            if '严格字段' in i:
+                counts.append(d['server_constraints']['correction'])
+                value['guess_role']='guesser'
+            if 'allow' in schema.get('properties',{}):reviewed.append(d['segment'])
+            return json.dumps(value)
+        self.model.complete=model
+        for rev,text,line in ((3,'我们换个游戏吧。','我们轮流说想到的事物。'),
+                              (4,'我看见小船，又想到了河岸上的树。'*36+'你会想到什么？','我想到了水边的青草。')):
+            self.speech.text=text
+            if rev==4:self.model.next_plan.update(action='continue',sentences=[line])
+            await self.probe(rev,102+rev);await self.until('endpoint');await self.send('seal',revision=rev)
+            await self.finish_reply();self.assertGreater(self.acks,0)
+            self.assertEqual(self.peer.session.public[-1],line)
+            self.assertEqual(self.peer.session.game['mode'],'association')
+            self.assertNotIn('guess_role',self.peer.session.game);self.assertFalse(self.peer.session.secrets)
+        self.assertEqual(counts,[None,'plan_guess_role']*2)
+        self.assertEqual(reviewed,['我们轮流说想到的事物。','我想到了水边的青草。'])
+        self.assertFalse(self.rows)
+
+    async def test_switch_still_requires_independent_allow(self):
+        self.model.next_plan=dict(action='change',mode='association',guess_role='setter',rules='轮流联想',
+                                  roles=[],secrets={},sentences=['我们来玩联想。'],anchors={},tools=[])
+        self.model.allowed=False
+        before=dict(self.peer.session.game);start=len(self.wire.events)
+        await self.probe(3,106);await self.until('endpoint');await self.send('seal',revision=3)
+        decision=await self.until('decision');self.epoch+=1;self.seq=0
+        await self.send('stop',intent=decision['intent']);await self.until('open');await self.send('bind',player='synthetic')
+        failure=await self.until('failure')
+        self.assertEqual(failure['code'],'safety');self.assertEqual(self.peer.session.game,before)
+        self.assertFalse(any(e['type']=='audio' for e in self.wire.events[start:]))
+
     async def role_error_turn(self, *, repeat=False, private=False, deny=False):
         await self.switch_to_story()  # Synthetic state only; field mode is unknown.
         self.peer.session.private_mode=private
@@ -104,7 +142,7 @@ class Switch(unittest.IsolatedAsyncioTestCase):
             value=json.loads(await complete(instruction,data,schema=schema))
             if '严格字段' in instruction:
                 plans.append(data)
-                if len(plans)==1 or repeat:value.update(guess_role='setter',sentences=['错误草稿。'])
+                if len(plans)==1 or repeat:value.update(guess_role='invalid' if repeat and len(plans)>1 else 'setter',sentences=['错误草稿。'])
             if 'allow' in schema.get('properties',{}):
                 reviews.append(value)
                 if deny:value['allow']=False

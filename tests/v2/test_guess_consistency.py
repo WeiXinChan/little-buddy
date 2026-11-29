@@ -112,6 +112,40 @@ class GuessSwap(unittest.IsolatedAsyncioTestCase):
             while not p.session.pending:await asyncio.sleep(0)
         self.assertEqual(p.session.game,{})
         p.session.interrupt();await p.cancel_generation();self.assertEqual(p.session.game,{})
+    async def test_outside_role_projection_requires_matching_public_tool_free_repair(self):
+        clean=dict(action='change',mode='association',rules='轮流联想',roles=[],secrets={},sentences=['我们来联想。'],anchors={},tools=[])
+        for patch,ctx,target,code in [
+            ({'action':'other'},{},None,'plan_action'),
+            ({'action':'private'},{},('private','association'),'plan_guess_role'),
+            ({'tools':[{'kind':'show_image','asset_id':'cat'}]},{},None,'plan_guess_role'),
+            ({'secrets':{'answer':'hidden'}},{},None,'plan_guess_role'),
+            ({},{'unrevealed':{'answer':'hidden'}},None,'plan_guess_role'),
+            ({},{'game':{'guess_role':'bad'}},None,'plan_guess_role'),
+            ({'action':'continue'},{'game':{'mode':'guess'}},('continue','association'),'plan_guess_role'),
+            ({},{},('change','story'),'plan_guess_role'),
+            ({'mode':'guess','guess_role':'bad'},{},('change','guess'),'plan_guess_role'),
+            ({'anchors':{'plot':5}},{},None,'plan_anchors'),
+            ({'roles':'bad'},{},None,'plan_roles'),
+            ({'sentences':[]},{},None,'plan_sentences')
+        ]:
+            with self.subTest(patch=patch,ctx=ctx,target=target):
+                self.make();self.model.next_plan=dict(clean,guess_role='setter');self.model.next_plan.update(patch)
+                with self.assertRaises(ModelError) as caught:
+                    await self.providers.repair_plan_role('换个游戏吧',ctx,outside_target=target or ('change','association'))
+                self.assertEqual(contract_code(caught.exception),code)
+        self.make();self.model.next_plan=dict(clean,guess_role='guesser')
+        with self.assertRaises(ModelError):
+            await self.providers.repair_plan_role('换个游戏吧',{'private':('synthetic',)},outside_target=('change','association'))
+        self.assertFalse(self.model.requests)
+
+    async def test_long_continued_guess_corrupt_history_is_not_normalized(self):
+        self.make();self.model.next_plan.update(action='continue',mode='guess')
+        text='我们接着猜，想一想上次的线索。'*40
+        with self.assertRaises(ModelError) as caught:
+            await self.providers.plan(text,{'game':{'mode':'guess','guess_role':'invalid'}})
+        self.assertEqual(getattr(caught.exception,'role_detail',None),'invalid_stored_role')
+        self.assertFalse(getattr(caught.exception,'role_repairable',False))
+
     async def test_role_type_invalid_is_fixed_diagnostic_not_unclassified_typeerror(self):
         for role in ([],{},True,1,'unknown'):
             self.make();self.model.next_plan.update(mode='guess',guess_role=role)
