@@ -17,7 +17,10 @@ FRONTIERS=frozenset({'initial_guard','nonstory_plan','nonstory_session','not_con
 PLAN_ACTIONS=frozenset({'change','continue','leave','end','handoff','private'})
 GAME_MODES=frozenset({'guess','story','adventure','association','chat','none'})
 
-def metadata(stage,error):
+def public_scope(peer, operation):
+    return operation.session is peer.session and not (operation.private_mode or peer.session.private_mode)
+
+def metadata(stage,error,*,public=False):
     # Explicit class mapping: never serialize an arbitrary class name/message.
     from backend.v2.voice import VoiceFault,WireError
     from backend.v2.companion import ModelError
@@ -33,7 +36,7 @@ def metadata(stage,error):
         detail=enum(getattr(error,'contract_detail',None),CONTRACT_DETAILS)
     except BaseException:contract=detail='unknown'
     row=dict(stage=enum(stage,STAGES),kind=kinds.get(type(error),'unknown'),contract=contract)
-    if type(error) is QualityFault and detail=='quality_whole':
+    if public and type(error) is QualityFault and detail=='quality_whole':
         row['frontier']=enum(getattr(error,'frontier',None),FRONTIERS)
         if row['frontier']=='nonstory_plan':
             row['action']=enum(getattr(error,'action',None),PLAN_ACTIONS)
@@ -161,5 +164,5 @@ def record(peer,operation,stage,error,*,revision=None):
     try:
         captured=operation.revision if revision is None else revision
         if type(captured) is not int or captured!=peer.revision:return
-        observer.record(peer,operation,metadata(stage,error))
+        if public_scope(peer,operation):observer.record(peer,operation,metadata(stage,error,public=True))
     except BaseException:pass

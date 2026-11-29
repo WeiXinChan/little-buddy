@@ -192,7 +192,17 @@ class FailureTLS(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(t.peer.session.private_mode,injection in ('private_enter','private_current'))
                     public=injection=='public_quality'
                     self.assertEqual((len(rows),window.records,t.peer.failure_observer.records),(int(public),)*3)
-                    if public:self.assertEqual(rows[0]['frontier'],'nonstory_plan')
+                    summary=t.peer.last_failure
+                    self.assertEqual((summary['stage'],summary['kind'],summary['detail']),
+                                     ('safety','QualityFault','quality_whole'))
+                    trace={'frontier','action','old_mode'}
+                    if public:
+                        self.assertEqual(summary['frontier'],'nonstory_plan')
+                        self.assertEqual(summary['action'],'continue')
+                        self.assertEqual(summary['old_mode'],before_game.get('mode','none'))
+                        self.assertEqual({k:summary[k] for k in trace},{k:rows[0][k] for k in trace})
+                    else:
+                        self.assertTrue(trace.isdisjoint(summary))
                     return
                 self.assertEqual(len(rows),1)
                 self.assertEqual(t.peer.session.game,before_game);self.assertEqual(t.peer.session.public,before_public)

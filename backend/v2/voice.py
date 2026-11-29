@@ -1585,15 +1585,16 @@ class VoicePeer:
                             break
                         except QualityFault as fault:
                             # Attached only to this exception; a recovered draft emits no row.
-                            fault.frontier = ('handoff' if handoff_only else 'regenerated' if quality_repaired
-                                else 'nonstory_plan' if plan['mode']!='story'
-                                else 'nonstory_session' if self.session.game.get('mode')!='story'
-                                else 'not_continue' if plan['action']!='continue'
-                                else 'retry_spent' if operation.budget.read_retry_revision==response_revision
-                                else 'initial_guard')
-                            if fault.frontier=='nonstory_plan':
-                                fault.action=action
-                                fault.old_mode=self.session.game.get('mode','none')
+                            if failure_observer.public_scope(self,operation):
+                                fault.frontier = ('handoff' if handoff_only else 'regenerated' if quality_repaired
+                                    else 'nonstory_plan' if plan['mode']!='story'
+                                    else 'nonstory_session' if self.session.game.get('mode')!='story'
+                                    else 'not_continue' if plan['action']!='continue'
+                                    else 'retry_spent' if operation.budget.read_retry_revision==response_revision
+                                    else 'initial_guard')
+                                if fault.frontier=='nonstory_plan':
+                                    fault.action=action
+                                    fault.old_mode=self.session.game.get('mode','none')
                             if quality_repaired:
                                 if (handoff_only or original_is_handoff or fault.contract_detail!='quality_whole'
                                     or ''.join(plan['sentences'])==STORY_HANDOFF):raise
@@ -1778,7 +1779,7 @@ class VoicePeer:
             # advances revision. Its error cannot revoke/fail that new input.
             if not operation.valid() or self.revision != response_revision:
                 return
-            try:self.last_failure = failure_observer.metadata(stage,failure)
+            try:self.last_failure = failure_observer.metadata(stage,failure,public=failure_observer.public_scope(self,operation))
             except BaseException:self.last_failure = dict(stage='unknown',kind='unknown',contract='unknown')
             failure_observer.record(self,operation,stage,failure,revision=response_revision)
             # Exception messages may contain provider content/credentials: never emit.
