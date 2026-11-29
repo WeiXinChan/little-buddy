@@ -40,7 +40,7 @@ class Pool:
 
 
 class FreeImages(unittest.IsolatedAsyncioTestCase):
-    async def make(self,replies=None,*,config=FREE,png=RAW,status=200,headers=None,prompt_ok=True,image_ok=True,hook=None,api_hook=None):
+    async def make(self,replies=None,*,config=FREE,png=RAW,status=200,headers=None,prompt_ok=True,image_ok=True,hook=None,api_hook=None,prompt_hook=None):
         self.api=[];self.downloads=[];self.pools=[];self.prompt_count=0;self.image_count=0;self.response_closed=False
         self.download_status=status;self.download_headers=headers or [(b'content-type',b'image/png')]
         self.png=png;self.download_hook=hook
@@ -53,6 +53,7 @@ class FreeImages(unittest.IsolatedAsyncioTestCase):
             return httpx.Response(status,headers={'content-type':'application/json'},stream=Stream(body))
         async def prompt(text,nonce):
             self.prompt_count+=1
+            if prompt_hook:await prompt_hook()
             return ReviewDecision(prompt_ok,sha256(text.encode()).hexdigest(),nonce,CONFIG.prompt_policy)
         async def image(png,nonce):
             self.image_count+=1
@@ -174,11 +175,37 @@ class FreeImages(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.models(),[TURBO,PRO]);self.assertIsNone(adapter._last)
         self.assertTrue(self.pools[0].closed)
 
-    async def test_first_model_timeout_or_transport_error_never_tries_pro(self):
-        async def stall():await asyncio.sleep(1)
-        adapter=await self.make(config=replace(FREE,timeout=.025),api_hook=stall)
-        with self.assertRaisesRegex(ImageFailure,'timeout'):await self.generate(adapter)
-        self.assertEqual(self.models(),[TURBO]);self.assertEqual(self.downloads,[])
+    async def check_first_timeout(self, *, after_dispatch):
+        # Advance this isolated loop's clock only at a known boundary. Both
+        # the lease checks and asyncio.wait still use the real adapter deadline.
+        loop=asyncio.get_running_loop();clock=loop.time;offset=0
+        entered=False;cancelled=False
+        async def expire():
+            nonlocal offset,entered
+            entered=True;offset=FREE.timeout+1
+        async def stall_request():
+            nonlocal cancelled
+            await expire()
+            try:await loop.create_future()
+            except asyncio.CancelledError:
+                cancelled=True;raise
+        adapter=await self.make(prompt_hook=None if after_dispatch else expire,
+                                api_hook=stall_request if after_dispatch else None)
+        with patch.object(loop,'time',lambda:clock()+offset):
+            with self.assertRaisesRegex(ImageFailure,'timeout'):await self.generate(adapter)
+        self.assertTrue(entered)
+        self.assertEqual(cancelled,after_dispatch)
+        self.assertEqual(self.models(),[TURBO] if after_dispatch else [])
+        self.assertEqual(self.downloads,[])
+        self.assertFalse(adapter.quarantined)
+
+    async def test_timeout_before_dispatch_sends_no_request(self):
+        await self.check_first_timeout(after_dispatch=False)
+
+    async def test_timeout_inside_first_request_never_tries_pro(self):
+        await self.check_first_timeout(after_dispatch=True)
+
+    async def test_first_model_transport_error_never_tries_pro(self):
         async def unknown():raise httpx.ConnectError('synthetic network')
         adapter=await self.make(api_hook=unknown)
         with self.assertRaises(ImageFailure):await self.generate(adapter)
