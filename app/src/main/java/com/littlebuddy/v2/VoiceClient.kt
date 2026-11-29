@@ -54,6 +54,21 @@ internal class VoiceClient(private val handler: Handler, private val status: (St
     var endedByExpiry=false;private set
     val idleForCaptureRestart get()=active && compatible && !isAwake && !childBlocked && !managementPending &&
         managementState.mediaAllowed && !outputBusy && !player.suspended && player.binding==null && !quarantined && permitted()
+    fun retireStaleInput(): Boolean {
+        if (!active || !compatible || !permitted() || endedByExpiry || quarantined || importingCapture ||
+            childBlocked || managementPending || !managementState.mediaAllowed || continuation.waiting ||
+            rejectedWriteDeadline != null || !cancelClarification()) return false
+        val serial = inputSerial
+        interrupt()
+        if (!active || inputSerial == serial) return false
+        gate.managementWaiting(gate.revision)
+        isAwake = false
+        idleSerial++
+        dropUntilQuiet = false
+        status("compatibility")
+        return true
+    }
+    fun staleRecorderReady() { if (idleForCaptureRestart) status("wake") }
     private var trustedServiceFailure=false
     private var lastEndpointScope:ManagementScope?=null
     private var inboundInputScope:ManagementScope?=null

@@ -8,6 +8,29 @@ import android.content.res.AssetManager
 import com.littlebuddy.SherpaWake
 
 class ExpiryStartupTest {
+ @Test fun postReadStaleReplacementRequiresCurrentPermissionLeaseAndUnusedGrant() {
+  for (missing in listOf(false,true)) {
+   var now=0L
+   var stamp:CaptureStamp?=CaptureStamp(0,0)
+   val ledger=NativeReadLedger(3200,{now},{now}){stamp}
+   ledger.check()
+   now=20; stamp=CaptureStamp(320,20_000_000); ledger.read(320)
+   if(missing)stamp=null
+   now=140
+   val stale=assertThrows(CaptureClockFailure::class.java){ledger.read(320)}
+   assertEquals(320L,ledger.readSamples)
+   val context=CaptureClockContext(capture=7,step=CaptureReadStep.POST_READ,allowed=true,lastNativeReadCount=320,
+       timestampResult=if(missing) CaptureTimestampResult.UNAVAILABLE else CaptureTimestampResult.SUCCESS)
+   val failure=CaptureClockFailure(stale.reason,stale.evidence,context=context)
+   val budget=StaleCaptureRestart()
+   assertFalse(budget.consume(failure,8,true,true))
+   assertFalse(budget.consume(failure,7,false,true))
+   assertFalse(budget.consume(failure,7,true,false))
+   assertFalse(budget.consume(CaptureClockFailure(CaptureClockReason.CLOCK_REGRESSED,stale.evidence,context=context),7,true,true))
+   assertTrue(budget.consume(failure,7,true,true))
+   assertFalse(budget.consume(failure,7,true,true))
+  }
+ }
  private data class Result(val capture:Capture,val handler:Handler,val client:VoiceClient)
  private fun record(fault:Boolean):Result {
   AudioRecord.reset(24);AudioRecord.actualFramesOverride=3200;SherpaWake.detectAfter=21;AbsoluteWake.initializeHook={};AbsoluteWake.rearmHook={}

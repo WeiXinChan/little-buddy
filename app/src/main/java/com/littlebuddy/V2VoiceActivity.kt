@@ -74,6 +74,7 @@ class V2VoiceActivity : Activity() {
     @Volatile private var managementVisible = false
     private var helpVisible = false
     private val retryGate = RuntimeRetryGate()
+    private val staleRestart = StaleCaptureRestart()
     private val expiryCaptureRestart=ExpiryCaptureRestart()
     private val recovery=RecoveryEpisode()
     private val outputSlot=OutputSlot()
@@ -173,7 +174,11 @@ class V2VoiceActivity : Activity() {
                 allowed={recoveryCurrent(grant) && recordTicket==captureRevision.get()},
                 recording={active->if(recoveryCurrent(grant))publishEyes(transportRevision){state,key->state.recording(key,recordTicket,active)}},
                 diagnosticScope=diagnosticScope(transport,recordTicket),currentScope={diagnosticScope()},modelDirectory=codeCacheDir,
-                failed={if(recovery.current(grant) && recoveryTicket==grant && recordTicket==captureRevision.get() && foreground && focused)recoveryFailed(diagnosticScope(transport,recordTicket))}).also{it.start()}
+                failed={if(recovery.current(grant) && recoveryTicket==grant && recordTicket==captureRevision.get() && foreground && focused) {
+                    val live = voice
+                    if (port.state != RecoveryHandoff.State.LIVE || live == null ||
+                        !replaceStaleCapture(live, transportRevision, recordTicket)) recoveryFailed(diagnosticScope(transport,recordTicket))
+                }}).also{it.start()}
             releaseState="local_wake"
             publishEyes(transport){state,key->state.status(key,"wake")}
             recoveryEvent(PinDiagnostic.RuntimeStage.RECOVERY_LOCAL)
@@ -508,13 +513,28 @@ class V2VoiceActivity : Activity() {
             } catch (error: Exception) { PinDiagnostic.runtimeError(PinDiagnostic.Stage.WSS,error); runOnUiThread { if (ticket == transportRevision) showTechnicalFailure(PinDiagnostic.Reason.OTHER_ERROR) } }
         }
     }
-    private fun startChildCapture(client: VoiceClient, ticket: Long) {
+    // Owner thread only. The socket and its original session budget must survive the barrier.
+    private fun replaceStaleCapture(client: VoiceClient, ticket: Long, record: Long): Boolean {
+        val old = capture ?: return false
+        val failure = old.lastClockFailure
+        fun current() = voice === client && capture === old && ticket == transportRevision &&
+            record == captureRevision.get() && recoveryAllowed() && budget?.expired() == false
+        if (!current() || !staleRestart.eligible(failure, record)) return false
+        old.close()
+        if (!staleRestart.consume(failure, record, current(),
+                old.nativeProof.released && !old.quarantined && ProcessRecorders.released())) return false
+        if (!client.retireStaleInput() || !current()) return false
+        capture = null
+        startChildCapture(client, ticket, afterStale = true)
+        return capture != null
+    }
+    private fun startChildCapture(client: VoiceClient, ticket: Long, afterStale: Boolean = false) {
         if (!foreground || !focused || ticket!=transportRevision || managementRequested || managementVisible || capture!=null || exitCapture!=null || releaseState=="quarantined") return
         val recorderTicket=captureRevision.incrementAndGet()
         expiryCaptureRestart.started(ticket,recorderTicket)
         publishEyes(ticket){state,key->state.beginRecorder(key,recorderTicket)}
         capture=Capture(assets,owner,client,
-            allowed={ foreground && focused && ticket==transportRevision && recorderTicket==captureRevision.get() && !managementRequested && !managementVisible },
+            allowed={ (!afterStale || (recoveryAllowed() && budget?.expired()==false && voice===client)) && foreground && focused && ticket==transportRevision && recorderTicket==captureRevision.get() && !managementRequested && !managementVisible },
             recording={active->publishEyes(ticket){state,key->state.recording(key,recorderTicket,active)}},
             diagnosticScope=diagnosticScope(ticket,recorderTicket),currentScope={diagnosticScope()},modelDirectory=codeCacheDir) {
             runOnUiThread {
@@ -527,6 +547,7 @@ class V2VoiceActivity : Activity() {
                     val failedCapture=capture
                     owner.post {
                         // Close/confirm before consuming the one retry; the lease includes both workers.
+                        if (capture === failedCapture && replaceStaleCapture(client,ticket,recorderTicket)) return@post
                         failedCapture?.close()
                         val current=CaptureFailureGate.current(ticket,recorderTicket,transportRevision,captureRevision.get(),
                             recoveryAllowed() && voice===client && capture===failedCapture)
@@ -549,7 +570,15 @@ class V2VoiceActivity : Activity() {
                     }
                 }
             }
-        }.also { client.bindDiagnosticCapture(recorderTicket); it.start() }
+        }.also { replacement ->
+            if (afterStale) replacement.onClockReady = {
+                if (voice === client && capture === replacement && ticket == transportRevision &&
+                    recorderTicket == captureRevision.get() && recoveryAllowed() && budget?.expired() == false)
+                    client.staleRecorderReady()
+            }
+            client.bindDiagnosticCapture(recorderTicket)
+            replacement.start()
+        }
         owner.removeCallbacks(durationLimit); owner.postDelayed(durationLimit,250)
         releaseState="active"
     }
