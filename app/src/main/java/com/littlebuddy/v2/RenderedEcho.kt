@@ -49,10 +49,7 @@ internal class EchoWindow {
     private var windowTrack: RenderedEcho? = null
 
     fun feed(track: RenderedEcho?, samples: ShortArray, count: Int, vad: com.littlebuddy.SpeechDetector): Boolean {
-        if (track == null && filled == 0) {
-            vad.accept(samples, count)
-            return vad.lastWindowSpeech
-        }
+        // Keep one sample clock across render-track changes, including partial windows.
         var offset = 0
         while (offset < count) {
             if (filled == 0) windowTrack = track
