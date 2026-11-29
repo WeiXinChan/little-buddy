@@ -8,6 +8,7 @@ from backend.v2 import failure_observer
 import asyncio
 import base64
 import json
+import re
 import time
 import sys
 from contextlib import asynccontextmanager
@@ -108,6 +109,10 @@ def decode(raw):
 
 
 SOLO_GREETING = '你好呀！想聊点什么？'
+SWITCH_CHOICE = '你接下来想玩什么游戏？'
+WORD_CHAIN_REQUEST = re.compile(r'我们换一个游戏吧[，,]?来玩词语接龙[。.!！?？]?')
+WORD_CHAIN_RULE = '用上一个词的最后一个字开头，轮流说一个词。'
+WORD_CHAIN_START = WORD_CHAIN_RULE + '我先说：水果。轮到你用“果”开头啦！'
 FRESH_ANIMAL_CHOICE = '你想聊聊这个动物，还是想玩猜动物游戏？'
 STORY_HANDOFF = '这段我没接好，你想从哪里接着讲？'
 
@@ -1250,15 +1255,17 @@ class VoicePeer:
             # Replays remain rejected by exact pending-front ID and task sequence.
             self.session.revealed.intersection_update(s.name for s in self.session.pending)
 
-    def completed_card_switch(self,operation,text):
+    def public_completed_card(self,operation):
         s=operation.session
         owner=self.card_owner
         return (self.fixed_solo_greeting and self.animal_cards_enabled and s is self.session and
                 not (operation.private_mode or s.private_mode or s.management_paused or self.waiting_wake or
                      s.head or s.pending or s.response_confirmed or s.secrets) and
                 s.game.get('mode')=='guess' and owner is not None and len(owner)==4 and
-                owner[:2]==(s.session,s.topic) and owner[3] is True and
-                isinstance(text,str) and text.strip().rstrip('。！？!?') in
+                owner[:2]==(s.session,s.topic) and owner[3] is True and s.game.get('guess_role')=='setter')
+
+    def completed_card_switch(self,operation,text):
+        return (self.public_completed_card(operation) and isinstance(text,str) and text.strip().rstrip('。！？!?') in
                 {'我们换个游戏吧','换个游戏吧','换一个游戏吧','我们换一个游戏吧'})
 
     def fresh_animal_choice(self,operation,text):
@@ -1503,14 +1510,20 @@ class VoicePeer:
                     if card is not None:operation.revision=response_revision
                 card_topic=self.session.topic
                 switch_choice=self.completed_card_switch(operation,text)
+                word_chain=(self.public_completed_card(operation) and isinstance(text,str) and
+                            WORD_CHAIN_REQUEST.fullmatch(text.strip()) is not None)
                 fresh_choice=switch_choice or self.fresh_animal_choice(operation,text)
-                if fresh_choice:operation.revision=response_revision
-                if card is None and not fresh_choice and not self.session.private_mode:
+                fixed_input=fresh_choice or word_chain
+                if fixed_input:operation.revision=response_revision
+                if card is None and not fixed_input and not self.session.private_mode:
                     fact_prefetch = asyncio.create_task(prefetch_facts())
                     self.track_retired(fact_prefetch)
-                if fresh_choice:
+                if word_chain:
+                    plan=dict(action='change',mode='association',rules=WORD_CHAIN_RULE,roles=[],secrets={},
+                              sentences=[WORD_CHAIN_START],anchors={},tools=[])
+                elif fresh_choice:
                     plan=dict(action='continue',mode='chat',rules='',roles=[],secrets={},
-                              sentences=['你接下来想玩什么游戏？' if switch_choice else FRESH_ANIMAL_CHOICE],anchors={},tools=[])
+                              sentences=[SWITCH_CHOICE if switch_choice else FRESH_ANIMAL_CHOICE],anchors={},tools=[])
                 else:
                     plan = card[1] if card is not None else await self.read_request(operation, 'plan', text, context)
                 self.last_guess_normalization=plan.get('_guess_normalization')
@@ -1565,7 +1578,7 @@ class VoicePeer:
                 if epoch != self.epoch or not self.session._output_live():
                     return
                 stage = 'facts'
-                if ending or card is not None or fresh_choice:
+                if ending or card is not None or fixed_input:
                     if not await retire_prefetch():raise WireError('fact prefetch close timeout')
                     facts = []
                 elif fact_prefetch is not None:
@@ -1599,7 +1612,7 @@ class VoicePeer:
                 if card is None:
                     while True:
                         try:
-                            if quality_repaired or fresh_choice:
+                            if quality_repaired or fixed_input:
                                 async with asyncio.timeout(operation.budget.remaining()):
                                     await self.review(operation,''.join(plan['sentences']),query=text)
                                 operation.ensure();operation.budget.remaining()
@@ -1621,7 +1634,7 @@ class VoicePeer:
                                 first_feedback_checked=True
                             break
                         except QualityFault as fault:
-                            if fresh_choice:raise  # No retry or model-authored substitute.
+                            if fixed_input:raise  # No retry or model-authored substitute.
                             # Attached only to this exception; a recovered draft emits no row.
                             if failure_observer.public_scope(self,operation):
                                 fault.frontier = ('handoff' if handoff_only else 'regenerated' if quality_repaired
@@ -1674,7 +1687,7 @@ class VoicePeer:
                                 operation.ensure()
                                 if self.input_budget is not budget or operation.input_anchor!=budget.anchor:raise StaleOperation()
                                 budget.remaining();budget.read_retry_revision=response_revision
-                                plan=dict(plan,sentences=['你接下来想玩什么游戏？'],anchors={},tools=[])
+                                plan=dict(plan,sentences=[SWITCH_CHOICE],anchors={},tools=[])
                                 pending_visual=pending_guess=None
                                 quality_repaired=handoff_only=True
                                 continue
@@ -1754,7 +1767,8 @@ class VoicePeer:
                     async def items():
                         nonlocal stage
                         for index,sentence in enumerate(plan['sentences']):
-                            if switch_choice or len(plan['sentences']) > 1 and not opening_preflight and not (first_feedback_checked and index==0):
+                            if (switch_choice or word_chain or (len(plan['sentences']) > 1 and not opening_preflight
+                                    and not (first_feedback_checked and index==0))):
                                 stage='safety'
                                 await self.review(operation, sentence, query=text or '', phase='segment',pending_guess=pending_guess,pending_visual=pending_visual)
                             yield sentence
