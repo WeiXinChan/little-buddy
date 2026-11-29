@@ -1,0 +1,40 @@
+{
+  "base_source": "9c5abd89cdf1e3d6992db4912bfab441511437fc",
+  "target_apk_sha256": "2bd3be598c677b6b5050a51e5531f58c0f621623063ddb1f9ceb5f8e4d71398c",
+  "signer_sha256": "7705f543347ae9ec1de4ae4b0dc24f73b0a472fb32ecc06cca0d112a8fe75e10",
+  "reference_sha256": "8bb882fe49ec5ffec2cf6998f48b06332560b288c7b621a4c1cbf68fccc4faf5",
+  "production_files": {
+    "app/src/main/java/com/littlebuddy/v2/Playback.kt": {
+      "sha256": "7fa2252ff0e718842c1295edf9b3c1053a283387fdbb7f63fc3fb1a274e25767",
+      "size": 12199
+    },
+    "app/src/main/java/com/littlebuddy/v2/AndroidTrack.kt": {
+      "sha256": "477646ea444c325dae180f27cc82502d203c9ef3792a935807db1f114e8cdbd1",
+      "size": 11991
+    },
+    "app/src/main/java/com/littlebuddy/v2/NativeEvidence.kt": {
+      "sha256": "b8851071c7b87c8a5f170633721becf9ddd58014cd649fc571f823335b2e7e5f",
+      "size": 1151
+    },
+    "app/src/main/java/com/littlebuddy/v2/SupplyPoint.kt": {
+      "sha256": "a1c8bb8d65ee9bca078d6a62dcdd837f914771f45d107b070feaf2670aaf9b33",
+      "size": 130
+    },
+    "app/src/main/java/com/littlebuddy/v2/ClientPhases.kt": {
+      "sha256": "b60f20b618cf7d62ccfabd8cf9233e4b12eec08eb73b1e7eacfcd27ae63346b8",
+      "size": 8288
+    },
+    "app/src/main/java/com/littlebuddy/v2/OutputSlot.kt": {
+      "sha256": "c0984df841c1efd525d745082c55fe745f189d1c0c3a25cf65e3829e027aa8c8",
+      "size": 2725
+    },
+    "app/src/main/java/com/littlebuddy/v2/RenderedEcho.kt": {
+      "sha256": "9eefbc91468d5431ea77e2d31c58d00b74680c79ba5a6ebb7b037e888fbe209e",
+      "size": 6615
+    }
+  },
+  "production_modified": false,
+  "backend_used": false,
+  "microphone_used": false,
+  "device_execution": false
+}
