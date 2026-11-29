@@ -35,6 +35,14 @@ class RuntimeCaptureFailureTest {
  @Test fun ordinaryAndCriticalFloodCannotSpendFailureReservation(){for(config in listOf(false,true)){
   val b=ConfigurationEventBudget(config);var n=0
   repeat(1000){if(b.general())n++;if(b.configuration())n++;if(b.critical())n++;if(b.operation())n++;if(b.phase())n++}
+  fun retirement(generation:Long,capture:Long)=PinDiagnostic.RuntimeEvent(PinDiagnostic.RuntimeStage.TRANSPORT_RETIRE,
+      PinDiagnostic.Scope(1,generation,capture),retireCause=PinDiagnostic.RetireCause.PAUSE)
+  assertFalse(b.admitRetire(retirement(0,1).copy(retireCause=null)))
+  for(g in 1L..8L){
+   assertTrue(b.admitRetire(retirement(g,1)));n++
+   assertFalse(b.admitRetire(retirement(g,2))) // same activity/transport, different recorder
+  }
+  assertFalse(b.admitRetire(retirement(9,1)))
   assertEquals(242,n);assertTrue(b.failure());assertTrue(b.failure());assertFalse(b.failure())
  }}
 }
