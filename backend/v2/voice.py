@@ -319,7 +319,9 @@ class VoicePeer:
             repair_limit=getattr(failure,'repair_sentence_limit',None)
             sentence_repair=(type(repair_limit) is int and 1<=repair_limit<=4 and contract_code(failure)=='plan_sentence_limit' and callable(getattr(self.providers,'repair_plan',None)))
             format_repair=(contract_code(failure)=='plan_anchors' and contract_detail(failure) in ('anchor_index_type','anchor_index_range') and callable(getattr(self.providers,'repair_plan_format',None)))
-            repair=((sentence_repair or format_repair) and isinstance(failure,ModelError) and allow_plan_repair and kind=='plan' and
+            role_repair=(contract_code(failure)=='plan_guess_role' and getattr(failure,'role_repairable',False) is True and
+                         not operation.private_mode and callable(getattr(self.providers,'repair_plan_role',None)))
+            repair=((sentence_repair or format_repair or role_repair) and isinstance(failure,ModelError) and allow_plan_repair and kind=='plan' and
                     len(snapshot)==2 and isinstance(snapshot[1],dict) and not self.session.private_mode and not snapshot[1].get('private') and
                     self.prepared is None and not self.waiting_wake and operation.budget is self.input_budget)
             transient=isinstance(failure,VoiceFault) and failure.code in {'network','timeout'}
@@ -335,9 +337,10 @@ class VoicePeer:
                 format_receipt=dict(initial_detail=contract_detail(failure),encoding='sentence_labels',validated=False)
                 self.last_plan_format_repair=format_receipt
             async with asyncio.timeout(remaining):
-                retry_function=(self.providers.repair_plan_format if format_repair else self.providers.repair_plan) if repair else function
+                retry_function=(self.providers.repair_plan_role if role_repair else self.providers.repair_plan_format if format_repair else self.providers.repair_plan) if repair else function
                 retry_args=deepcopy(snapshot) if kind=='plan' else args
                 if repair and format_repair:result=await timed(retry_function,*retry_args,code='plan_anchors',detail=contract_detail(failure))
+                elif repair and role_repair:result=await timed(retry_function,*retry_args)
                 elif repair:result=await timed(retry_function,*retry_args,sentence_limit=repair_limit)
                 else:result=await timed(retry_function,*retry_args)
             if revision != self.revision:

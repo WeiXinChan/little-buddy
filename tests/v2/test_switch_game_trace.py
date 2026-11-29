@@ -93,6 +93,54 @@ class Switch(unittest.IsolatedAsyncioTestCase):
     async def test_nonstory_switch_named_target(self):
         await self.nonstory_change([dict(allow=True,quality=False)],result='voice',text='我们换个游戏吧，玩联想。')
 
+    async def role_error_turn(self, *, repeat=False, private=False, deny=False):
+        await self.switch_to_story()  # Synthetic state only; field mode is unknown.
+        self.peer.session.private_mode=private
+        before=dict(self.peer.session.game)
+        self.speech.text='我们接着讲小船的故事吧。'
+        self.model.next_plan.update(action='continue',sentences=['小船驶向岸边。'])
+        complete=self.model.complete; plans=[]; reviews=[]
+        async def controlled(instruction,data,*,schema):
+            value=json.loads(await complete(instruction,data,schema=schema))
+            if '严格字段' in instruction:
+                plans.append(data)
+                if len(plans)==1 or repeat:value.update(guess_role='setter',sentences=['错误草稿。'])
+            if 'allow' in schema.get('properties',{}):
+                reviews.append(value)
+                if deny:value['allow']=False
+            return json.dumps(value)
+        self.model.complete=controlled
+        start=len(self.wire.events)
+        await self.probe(4,108);await self.until('endpoint');await self.send('seal',revision=4)
+        if repeat or private or deny:
+            decision=await self.until('decision');self.epoch+=1;self.seq=0
+            await self.send('stop',intent=decision['intent']);await self.until('open');await self.send('bind',player='synthetic')
+            failure=await self.until('failure');self.assertEqual(failure['code'],'safety' if deny else 'voice')
+            self.assertFalse(any(e['type']=='audio' for e in self.wire.events[start:]))
+            self.assertEqual(self.peer.session.game,before)
+            if private:
+                self.assertFalse(self.rows);self.assertNotIn('role_detail',self.peer.last_failure)
+            elif repeat:
+                self.assertEqual((self.rows[0]['contract'],self.rows[0]['role_detail']),('plan_guess_role','role_outside_guess'))
+        else:
+            await self.finish_reply();heard=str(self.peer.session.context()['heard'])
+            self.assertNotIn('错误草稿',heard);self.assertIn('小船驶向岸边',heard)
+            self.assertFalse(self.rows)
+            self.model.complete=complete;self.speech.text='岸上有什么？'
+            self.model.next_plan.update(sentences=['岸上有一棵树。'])
+            await self.probe(5,110);await self.until('endpoint');await self.send('seal',revision=5);await self.finish_reply()
+            self.assertIn('岸上有一棵树',str(self.peer.session.context()['heard']))
+        self.assertEqual(len(plans),1 if private else 2)
+        if not private:
+            self.assertEqual(plans[1]['server_constraints']['correction'],'plan_guess_role')
+            self.assertEqual(plans[0]['context'],plans[1]['context']);self.assertNotIn('错误草稿',str(plans))
+        self.assertEqual(len(reviews),int(not (repeat or private)))
+
+    async def test_role_error_replans_then_following_turn(self):await self.role_error_turn()
+    async def test_role_error_second_invalid_terminal(self):await self.role_error_turn(repeat=True)
+    async def test_role_error_private_zero_retry(self):await self.role_error_turn(private=True)
+    async def test_role_error_review_denial_terminal(self):await self.role_error_turn(deny=True)
+
     async def continue_story(self, verdict, *, corrected=None, second=None, third=None):
         await self.switch_to_story()
         self.speech.text = '我们接着讲小船的故事吧。'
