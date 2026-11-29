@@ -27,7 +27,7 @@ internal class StaleCaptureRestart {
         val stamp = failure.evidence
         if (consumed || failure.reason != CaptureClockReason.TIMESTAMP_STALE ||
             context.capture != recorder || context.step != CaptureReadStep.POST_READ ||
-            !context.allowed || context.cancelled || context.stopRequested || context.lastNativeReadCount <= 0 ||
+            !context.allowed || context.cancelled || context.stopRequested || context.lastNativeReadCount < 0 ||
             stamp.starting || stamp.stampNs <= 0 || stamp.reads <= 0 || stamp.maxAgeNs <= 0 ||
             stamp.conservativeAgeNs <= stamp.maxAgeNs) return false
         return when (context.timestampResult) {

@@ -9,7 +9,7 @@ import com.littlebuddy.SherpaWake
 
 class ExpiryStartupTest {
  @Test fun postReadStaleReplacementRequiresCurrentPermissionLeaseAndUnusedGrant() {
-  for (missing in listOf(false,true)) {
+  for (missing in listOf(false,true)) for (count in listOf(0,320)) {
    var now=0L
    var stamp:CaptureStamp?=CaptureStamp(0,0)
    val ledger=NativeReadLedger(3200,{now},{now}){stamp}
@@ -17,9 +17,9 @@ class ExpiryStartupTest {
    now=20; stamp=CaptureStamp(320,20_000_000); ledger.read(320)
    if(missing)stamp=null
    now=140
-   val stale=assertThrows(CaptureClockFailure::class.java){ledger.read(320)}
+   val stale=assertThrows(CaptureClockFailure::class.java){ledger.read(count)}
    assertEquals(320L,ledger.readSamples)
-   val context=CaptureClockContext(capture=7,step=CaptureReadStep.POST_READ,allowed=true,lastNativeReadCount=320,
+   val context=CaptureClockContext(capture=7,step=CaptureReadStep.POST_READ,allowed=true,lastNativeReadCount=count,
        timestampResult=if(missing) CaptureTimestampResult.UNAVAILABLE else CaptureTimestampResult.SUCCESS)
    val failure=CaptureClockFailure(stale.reason,stale.evidence,context=context)
    val budget=StaleCaptureRestart()
