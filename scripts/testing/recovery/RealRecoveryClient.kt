@@ -12,6 +12,7 @@ import java.util.concurrent.TimeUnit
 /** Production Capture + actual VoiceClient/TLS/Playback, controlled continuous native/KWS ports. */
 fun main(args:Array<String>){
     checkTransportRetirementPolicy()
+    if (args[1] != "transport_before") checkRejectedWriteAndQueueLimit()
     Thread.setDefaultUncaughtExceptionHandler{_,t->t.printStackTrace();System.err.println("RECOVERY_UNCAUGHT "+t.javaClass.simpleName);kotlin.system.exitProcess(1)}
     val owner=Handler();val done=CountDownLatch(1);val slot=OutputSlot();val episode=RecoveryEpisode()
     var cap:Capture?=null;var firstFailure=0;var secondFailure=0;var connects=0;var heads=0;var replies=0;var imported=0

@@ -124,6 +124,8 @@ internal class VoiceClient(private val handler: Handler, private val status: (St
     @Volatile private var childBlocked = false
     private var managementPending = false
     private var socket: WebSocket? = null
+    // Owner-thread only. A rejected write carries no close code or retry authority.
+    private var rejectedWriteDeadline: Long? = null
     private var epoch = 0L
     private var sequence = 0L
     private var active = false
@@ -235,6 +237,11 @@ internal class VoiceClient(private val handler: Handler, private val status: (St
         override fun run() {
             if (!active) return
             if (!permitted()) { fail("lifecycle"); return }
+            val deadline = rejectedWriteDeadline
+            if (deadline != null && SystemClock.elapsedRealtime() >= deadline) {
+                fail("network")
+                return
+            }
             var step=PinDiagnostic.PumpStep.COMPATIBILITY
             try {
                 if(continuation.waiting) {
@@ -334,12 +341,17 @@ internal class VoiceClient(private val handler: Handler, private val status: (St
         })
     }
     private fun send(kind: String, vararg values: Pair<String, Any>): Boolean {
-        if (!active || !permitted() || continuation.waiting || (kind=="probe" && continuation.followingRevision==gate.revision)) return false
+        if (!active || !permitted() || rejectedWriteDeadline != null || continuation.waiting || (kind=="probe" && continuation.followingRevision==gate.revision)) return false
         val message = JSONObject().put("v", 2).put("type", kind).put("epoch", epoch).put("seq", sequence++)
         values.forEach { message.put(it.first, it.second) }
         val current = socket ?: return false
         continuation.sent(kind)
-        if (current.queueSize() > 64000 || !current.send(message.toString())) { fail("backpressure"); return false }
+        if (current.queueSize() > 64000) { fail("backpressure"); return false }
+        if (!current.send(message.toString())) {
+            // onFailure/onClosing classifies this socket. No retransmission of this frame.
+            rejectedWriteDeadline = SystemClock.elapsedRealtime() + 4000
+            return false
+        }
         return true
     }
     private fun receive(text: String,receivedBoot:Long=-1) {
@@ -731,6 +743,7 @@ internal class VoiceClient(private val handler: Handler, private val status: (St
         if (!deliveringSafety) failed()
     }
     private fun retireTransport():Boolean {
+        rejectedWriteDeadline=null
         val old=socket;socket=null
         val closer=closeTransport;closeTransport={}
         var quiet=true
