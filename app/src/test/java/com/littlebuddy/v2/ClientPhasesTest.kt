@@ -82,7 +82,9 @@ class ClientPhasesTest {
             }
             assertFalse(b.admitRetire(plain.copy(stage=PinDiagnostic.RuntimeStage.TRANSPORT_RETIRE,
                 scope=PinDiagnostic.Scope(2,0,1),retireCause=PinDiagnostic.RetireCause.TECHNICAL)))
-            assertEquals(256,phase+general+configRows+critical+op+failure+help+8+8)
+            val control=(1..1000).count{b.control()}
+            assertEquals(16,control)
+            assertEquals(256,phase+general+configRows+critical+op+failure+help+8+8+control)
         }
     }
     @Test fun throwingObserverCannotAlterBusinessCaller(){

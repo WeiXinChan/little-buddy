@@ -11,6 +11,7 @@ import java.util.concurrent.TimeUnit
 fun main(args:Array<String>) {
     Thread.setDefaultUncaughtExceptionHandler{_,_->System.err.println("UNKNOWN_FIXTURE_UNCAUGHT");kotlin.system.exitProcess(1)}
     val mode=args[1];val owner=Handler();val done=CountDownLatch(1)
+    val controls=java.util.concurrent.CopyOnWriteArrayList<PinDiagnostic.RuntimeEvent>()
     val failures=java.util.concurrent.CopyOnWriteArrayList<PinDiagnostic.RuntimeEvent>()
     var localVolume=-1f;var localBegin=0;var localHead=0;var localEnd=0;var localCancel=0;var allowed=true;var localTrack:AudioTrack?=null;var failed=0;var clarified=0;var serialAtTerminal=-1L;var phaseUnknown=0;var ordinaryComplete=false;var firstRequest=false;var waiting=false;var tested=false;var secondHead=false
     lateinit var client:VoiceClient
@@ -31,7 +32,7 @@ fun main(args:Array<String>) {
             newSpeech()
         },50)
     }
-    PinDiagnostic.installRuntime{if(it.stage==PinDiagnostic.RuntimeStage.CLIENT_FAIL)failures.add(it)}
+    PinDiagnostic.installRuntime{if(it.stage==PinDiagnostic.RuntimeStage.CLIENT_FAIL)failures.add(it);if(it.stage==PinDiagnostic.RuntimeStage.OUTPUT_CONTROL)controls.add(it)}
     ClientPhasePort.install{e->
         when(e.phase){
             ClientPhase.LOCAL_CLARIFY_BEGIN->{localBegin++;localTrack=AudioTrack.instances.last()}
@@ -135,6 +136,14 @@ fun main(args:Array<String>) {
         println("LOCAL_OBS begin=$localBegin head=$localHead end=$localEnd cancel=$localCancel tracks=${AudioTrack.instances.size}")
         println("UNKNOWN_OBS mode=$mode failed=$failed pump=$pump clarify=$clarified terminal=$phaseUnknown second_head=$secondHead old_plays=${AudioTrack.instances.firstOrNull()?.plays} released=${AudioTrack.instances.firstOrNull()?.state==0}")
         if(localHead>0)check(localVolume==0.35f){"local volume bypassed current child cap"}
+        if(mode=="unknown") {
+            val receipt=controls.single{it.outputCause==PinDiagnostic.OutputCause.SERVER_UNKNOWN}
+            check(receipt.bindingPresent && receipt.outputSuspended && receipt.controlRevision>=0 && receipt.controlSeq>=0)
+            check(controls.any{it.outputCause==PinDiagnostic.OutputCause.SPEECH_CANDIDATE})
+        }
+        if(mode=="noise")check(controls.any{it.outputCause==PinDiagnostic.OutputCause.SERVER_NOISE})
+        if(mode in setOf("stale_epoch","stale_revision"))check(controls.none{it.outputCause==PinDiagnostic.OutputCause.SERVER_UNKNOWN})
+        println("CONTROL_RECEIPT_ASSERT mode=$mode records=${controls.size}")
         when {
             mode in setOf("capacity","stale_recorder") -> check(ordinaryComplete && failed==0)
             mode=="independent_revoke"->{check(localBegin==1 && localCancel==1 && localEnd==0 && failed==0)}
