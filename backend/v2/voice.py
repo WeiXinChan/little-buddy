@@ -8,6 +8,7 @@ from backend.v2 import failure_observer
 import asyncio
 import base64
 import json
+import re
 import time
 import sys
 from contextlib import asynccontextmanager
@@ -109,6 +110,7 @@ def decode(raw):
 
 SOLO_GREETING = '你好呀！想聊点什么？'
 SWITCH_CHOICE = '你接下来想玩什么游戏？'
+WORD_CHAIN_REQUEST = re.compile(r'我们换一个游戏吧[，,]?来玩词语接龙[。.!！?？]?')
 WORD_CHAIN_RULE = '用上一个词的最后一个字开头，轮流说一个词。'
 WORD_CHAIN_START = WORD_CHAIN_RULE + '我先说：水果。轮到你用“果”开头啦！'
 FRESH_ANIMAL_CHOICE = '你想聊聊这个动物，还是想玩猜动物游戏？'
@@ -1509,7 +1511,7 @@ class VoicePeer:
                 card_topic=self.session.topic
                 switch_choice=self.completed_card_switch(operation,text)
                 word_chain=(self.public_completed_card(operation) and isinstance(text,str) and
-                            text.strip().removesuffix('。')=='我们换一个游戏吧，来玩词语接龙')
+                            WORD_CHAIN_REQUEST.fullmatch(text.strip()) is not None)
                 fresh_choice=switch_choice or self.fresh_animal_choice(operation,text)
                 fixed_input=fresh_choice or word_chain
                 if fixed_input:operation.revision=response_revision

@@ -85,10 +85,10 @@ class Switch(unittest.IsolatedAsyncioTestCase):
     async def test_fixed_switch_quality_denied_provider_draft(self):await self.fixed_switch(False)
     async def test_fixed_switch_segment_denied(self):await self.fixed_switch(True,True)
 
-    async def named_chain(self, invalid_role=False, denied=False):
+    async def named_chain(self, invalid_role=False, denied=False, deny_at=2):
         from backend.v2.voice import WORD_CHAIN_RULE, WORD_CHAIN_START
         self.peer.fixed_solo_greeting=True
-        self.speech.text='我们换一个游戏吧，来玩词语接龙。'
+        self.speech.text='我们换一个游戏吧,来玩词语接龙!' if invalid_role else '我们换一个游戏吧，来玩词语接龙。'
         self.model.next_plan=dict(action='change',mode='association',rules='自由联想',roles=[],secrets={},
                                   sentences=['我们换个游戏吧。'],anchors={},tools=[])
         if invalid_role:self.model.next_plan['guess_role']='guesser'
@@ -98,7 +98,7 @@ class Switch(unittest.IsolatedAsyncioTestCase):
             if '严格字段' in i:calls.append('plan')
             if 'allow' in schema.get('properties',{}):
                 calls.append('review')
-                return json.dumps(dict(allow=not (denied and len(calls)==2),
+                return json.dumps(dict(allow=not (denied and len(calls)==deny_at),
                                        quality=d['segment']!= '我们换个游戏吧。'))
             return await base(i,d,schema=schema)
         self.model.complete=reviewed
@@ -110,6 +110,7 @@ class Switch(unittest.IsolatedAsyncioTestCase):
         if denied:
             self.assertEqual((await self.until('failure'))['code'],'safety')
             self.assertEqual(self.peer.session.game,before)
+            self.assertEqual(calls,['review']*deny_at)
             self.assertNotIn(WORD_CHAIN_START,self.peer.session.public)
             return
         first=await self.until('audio')
@@ -131,6 +132,18 @@ class Switch(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(calls,['plan','review'])
             self.assertEqual(self.peer.session.public[-1],reply)
             self.assertEqual(self.peer.session.game['rules'],WORD_CHAIN_RULE)
+
+    def test_named_chain_punctuation_boundaries(self):
+        from backend.v2.voice import WORD_CHAIN_REQUEST
+        for comma in ('','，',','):
+            for end in ('','。','.','！','!','？','?'):
+                self.assertIsNotNone(WORD_CHAIN_REQUEST.fullmatch('我们换一个游戏吧'+comma+'来玩词语接龙'+end))
+        for text in ('不要我们换一个游戏吧，来玩词语接龙','我们换一个游戏吧，不来玩词语接龙',
+                     '我们换一个游戏吧，来玩词语接龙。再画图','我们换一个游戏吧来玩词语接龙游戏',
+                     '我们换一个游戏吧来玩词语，接龙','“我们换一个游戏吧来玩词语接龙”'):
+            self.assertIsNone(WORD_CHAIN_REQUEST.fullmatch(text))
+
+    async def test_chain_denied_whole(self):await self.named_chain(denied=True,deny_at=1)
 
     async def test_chain_after_outside_role(self):await self.named_chain(invalid_role=True)
     async def test_chain_after_low_quality_draft(self):await self.named_chain()
