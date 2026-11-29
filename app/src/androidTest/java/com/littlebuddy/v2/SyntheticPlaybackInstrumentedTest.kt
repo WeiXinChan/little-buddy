@@ -9,6 +9,7 @@ import com.littlebuddy.v2.parent.ParentPlaybackSettings
 import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
+import org.junit.Assume.assumeTrue
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
@@ -21,7 +22,9 @@ class SyntheticPlaybackInstrumentedTest {
         instrumentation.sendStatus(0,Bundle().apply{putString("synthetic_playback",row.toString())})
     }
     @Test fun dedicatedKnownPcmControls() {
-        val run=InstrumentationRegistry.getArguments().getString("syntheticRun")?:error("SYNTHETIC_RUN_REQUIRED")
+        val requestedRun=InstrumentationRegistry.getArguments().getString("syntheticRun")
+        assumeTrue("explicit syntheticRun required; default suites must not start this probe",requestedRun!=null)
+        val run=checkNotNull(requestedRun)
         require(run.matches(Regex("[a-zA-Z0-9_-]{1,64}")))
         assertEquals("com.littlebuddy.sim.v2",instrumentation.targetContext.packageName)
         for(mode in SyntheticPlaybackProbe.cases) {

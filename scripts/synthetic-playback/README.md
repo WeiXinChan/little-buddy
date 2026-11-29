@@ -1,3 +1,5 @@
+仅显式syntheticRun调用启用；普通全量instrumentation默认Assumption跳过，不能算此专用校准通过。
+
 专用合成播放回归；不录环境声音，不调用ASR/TTS/云，不启动VoiceActivity，不改发布播放器。
 
 测试同一路径：固定非重复短整型PCM→真实Playback.enqueue/tick→RecordingPort→真实AndroidTrack.write→AudioTrack.WRITE_NON_BLOCKING。包装端口只在本测试中限幅单次offer，真实返回接受数决定生产泵的重试偏移；正常模式保留原数组/offset传递。接受的每段实际字节计算摘要，独立Python参考复核每次packet/offset/累计帧/摘要，拒绝请求数冒充实际接受数。临时新AudioTrack音量0、速率100，不改系统或家长保存音量，不测试外放听感。测试端口复制/摘要/采样本身有开销，观察到的时间行为属于此专用探针，不直接归因日常产品。
