@@ -37,7 +37,7 @@ internal object SyntheticPlaybackProbe {
             return n
         }
     }
-    fun run(mode:String,now:()->Long,step:()->Unit,factory:()->TrackPort):Result {
+    fun run(mode:String,now:()->Long,step:()->Unit,factory:()->TrackPort,recording:(RecordingPort)->Unit={}):Result {
         require(mode in cases)
         val ref=reference();val payload=when(mode){
             "missing_frames" -> ref.copyOfRange(0,9600)+ref.copyOfRange(10080,ref.size)
@@ -47,6 +47,7 @@ internal object SyntheticPlaybackProbe {
         var ackHead=0L;var acknowledged=0;var cursor=0;var packet=0
         val binding=Binding(1,"dedicated-synthetic-no-network",1)
         val recorder=RecordingPort(factory(),now,if(mode=="short_write")120 else Int.MAX_VALUE)
+        recording(recorder)
         val player=Playback({recorder},now){a->ackHead=maxOf(ackHead,a.head);if(a.completed)acknowledged++}
         val started=now();var holdStart=-1L;var holdEnd=-1L;var content=-1L;var lastHead=0L;var clean=false
         try {

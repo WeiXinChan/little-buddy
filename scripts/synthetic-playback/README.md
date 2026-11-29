@@ -19,6 +19,8 @@ Mac在现有采样器working_directory中，等待当前600秒手机试验结束
 python3 /ABS/NEW_DELIVERY/run_usb.py --enable --serial SERIAL --run UNIQUE_SYNTH_RUN --target-apk /ABS/ACTUAL_9c5_code46.apk --test-apk /ABS/NEW_DELIVERY/synthetic-playback-androidTest.apk --apksigner /ABS/SDK/build-tools/35.0.0/apksigner --aapt /ABS/SDK/build-tools/35.0.0/aapt --mac-port /ABS/EXISTING_MAC_PORT.json --device-lock /ABS/EXISTING_DEVICE_LOCK --out /ABS/NEW_RESULT
 默认无--enable时不碰设备。入口核对目标实际APK/七个生产文件库存、测试APK摘要/同签/目标包/无assets、手机实装APK SHA；只装测试包。不覆盖已存在的.test包，不清数据或修改网络/权限。instrumentation会使用目标应用进程，故不能并发跑待机/交互；不会自动恢复或重新启动应用来掩盖失败。正常finally只移除本次装入的测试包；150秒超时明确FAIL并force-stop本测试目标清理，不算原生释放成功。主应用与配置保留，结束后的界面/进程由原排期负责人接续。
 
+ack_head只来自本地PlaybackAck回调，未接服务器，不称服务端已提交ACK。
+
 取证：rows.json包含同run/case、实际write前后BOOT、packet/offset/请求与真实接受帧/摘要、head/ACK、native owner和完整生命周期；audio-flinger.jsonl复用PID/start前后双读、有界采样，仅留数字字段，无原始dumpsys。跨case采样降为unknown，不把旧轨重标新case；OS track与app native serial不硬猜同一ID。receipt.json给尝试/未跑分母、强制清理、缺项、总wall/测试时长及原始首失败。仅保存本专用测试instrument输出，绝不读logcat或家庭会话。
 
 中段欠载须有同轨valid计数增量、previousHead>0且headAfter<最终内容帧数；尾部head达到内容末尾或窗口跨尾须单列，不从最终计数反推中段。无有效中段增量时interior_supply_gap返回UNKNOWN而非“未欠载”；缺AF样本也UNKNOWN。最多20Hz、4个增量事件的生产采样不是全覆盖。测试只有数字链路/故障对照结论，不能证明扬声器无滋啦、真机A36/P14或音质验收通过。
