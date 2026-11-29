@@ -14,6 +14,29 @@ class RenderedEchoTest {
         return ShortArray(buffer.remaining()).also { buffer.get(it) }
     }
 
+    @Test fun partialReadsCannotEndAnUtteranceBetweenVadDecisions() {
+        val input = pcm("androidTest/assets/wake/command-alone.pcm") + ShortArray(640)
+        fun transitions(chunk: Int, track: RenderedEcho?): List<Pair<Int, Boolean>> {
+            val window = EchoWindow()
+            val detector = SpeechDetector(320, 36.0)
+            val changes = mutableListOf<Pair<Int, Boolean>>()
+            var previous = false
+            var end = chunk
+            while (end <= input.size) {
+                val speech = window.feed(track, input.copyOfRange(end - chunk, end), chunk, detector)
+                if (previous != speech) changes.add(end to speech)
+                previous = speech
+                end += chunk
+            }
+            return changes
+        }
+        val expected = transitions(320, null)
+        assertTrue(expected.isNotEmpty())
+        assertFalse(expected.last().second)
+        assertEquals(expected, transitions(64, null))
+        assertEquals(expected, transitions(64, RenderedEcho()))
+    }
+
     @Test fun samePlaybackAndDetectorAcrossAcousticConditions() {
         val far = pcm("v2Debug/assets/v2-local-clarify.pcm")
         val near = pcm("androidTest/assets/wake/command-alone.pcm")

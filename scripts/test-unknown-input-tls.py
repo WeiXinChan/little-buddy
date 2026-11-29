@@ -29,6 +29,7 @@ async def run():
   sources=[owner_port]+[media]+[ports/(n+'.kt') for n in ['Base64Port','JsonPort']]+[ROOT/'scripts/testing/unknown-input/RealUnknownClient.kt']
   sources += [ROOT/'app/src/main/java/com/littlebuddy/v2'/(n+'.kt') for n in ['VoiceClient','TransportRetirement','OriginalContinuation','InputGate','AndroidTrack','ClientPhases','Playback','OutputSlot']]
   sources += [ROOT/'app/src/main/java/com/littlebuddy/v2/parent/PinDiagnostic.kt']
+  sources.extend([ROOT/'app/src/main/java/com/littlebuddy/SpeechDetector.kt', ROOT/'app/src/main/java/com/littlebuddy/v2/RenderedEcho.kt'])
   baseline='--baseline' in os.sys.argv or '--negative' in os.sys.argv
   if baseline:
    for n in ['VoiceClient','InputGate','ClientPhases']:
@@ -43,7 +44,7 @@ async def run():
   subprocess.run(['keytool','-importcert','-noprompt','-alias','fixture','-file',str(out/'cert'),'-keystore',str(out/'trust.p12'),'-storetype','PKCS12','-storepass','fixture-only'],check=True,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
   tls=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER);tls.load_cert_chain(out/'cert',out/'key')
   contract='v2-voice2-safety1-images2-volume1-management1-end1'
-  modes=['unknown'] if baseline else ['unknown','independent_revoke','unknown_complete','empty','incomplete','thinking','stop','noise','stale_epoch','stale_revision','stale_new_input','expired','management','cancel','provider','release_failure','late_bound','local_input','local_candidate','local_management','local_close','local_background','local_release_failure','asset_late','local_duplicate','local_route_late','local_route_active','bare_interrupted','track_late']
+  modes=['unknown'] if baseline else ['unknown','independent_revoke','unknown_complete','empty','incomplete','thinking','stop','noise','stale_epoch','stale_revision','stale_new_input','expired','management','cancel','provider','release_failure','late_bound','local_input','local_candidate','local_management','local_close','local_background','local_release_failure','asset_late','local_duplicate','local_route_late','local_route_active','bare_interrupted','tone_bare','track_late']
   if os.environ.get('UNKNOWN_CASE'):
    assert os.environ['UNKNOWN_CASE'] in modes;modes=[os.environ['UNKNOWN_CASE']]
   for mode in modes:
@@ -62,7 +63,7 @@ async def run():
        stream+=1;player=event['player']
        await send('bound',player=player,stream=stream,identity=dict(session='a'*32,turn=0))
        if stream==2 and mode=='late_bound':await send('decision',meaning='unknown',intent='')
-       if mode=='bare_interrupted' and stream==1:continue
+       if mode in {'bare_interrupted','tone_bare'} and stream==1:continue
        import base64
        pcm=base64.b64encode(bytes(480)).decode()
        await send('audio',player=player,stream=stream,segment='fixed',start=0,end=240,pcm=pcm)
