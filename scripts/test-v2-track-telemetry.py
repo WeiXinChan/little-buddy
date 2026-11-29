@@ -15,6 +15,6 @@ with tempfile.TemporaryDirectory(dir=ROOT,prefix='track-telemetry-') as folder:
  s=s.replace('fun play(){plays++;playState=1}', 'fun play(){plays++;playState=1;underrunValue+=startupUnderruns}').replace('fun flush(){}','fun flush(){playbackHeadPosition=0}').replace('fun stop(){playState=0}', 'fun stop(){playState=0;underrunValue=0}').replace('fun removeOnRoutingChangedListener(l:AudioRouting.OnRoutingChangedListener){}', 'fun removeOnRoutingChangedListener(l:AudioRouting.OnRoutingChangedListener){check(!removeThrows)}')
  media.write_text(s)
  base=ROOT/'app/src/main/java/com/littlebuddy/v2'
- sources=[ports/'OwnerPorts.kt',media,ROOT/'scripts/testing/track-diagnostics/TrackTelemetryTest.kt']+[base/(n+'.kt') for n in ['AndroidTrack','Playback','NativeEvidence','ClientPhases']]+[base/'parent/PinDiagnostic.kt']
+ sources=[ports/'OwnerPorts.kt',media,ROOT/'scripts/testing/track-diagnostics/ClarifyLoop.kt',ROOT/'scripts/testing/track-diagnostics/TrackTelemetryTest.kt']+[base/(n+'.kt') for n in ['RenderedEcho','AndroidTrack','Playback','NativeEvidence','ClientPhases']]+[base/'parent/PinDiagnostic.kt']
  subprocess.run(['java','-Xmx512m','-cp',os.pathsep.join(compiler),'org.jetbrains.kotlin.cli.jvm.K2JVMCompiler','-no-stdlib','-no-reflect','-jvm-target','17','-Xfriend-paths='+str(main),'-classpath',os.pathsep.join(runtime),'-d',str(out/'classes'),*map(str,sources)],check=True)
- subprocess.run(['java','-Xmx256m','-cp',os.pathsep.join([str(out/'classes'),*runtime]),'org.junit.runner.JUnitCore','com.littlebuddy.v2.TrackTelemetryTest'],check=True)
+ subprocess.run(['java','-Xmx256m','-cp',os.pathsep.join([str(out/'classes'),*runtime]),'org.junit.runner.JUnitCore','com.littlebuddy.v2.TrackTelemetryTest','com.littlebuddy.v2.ClarifyLoop'],check=True)

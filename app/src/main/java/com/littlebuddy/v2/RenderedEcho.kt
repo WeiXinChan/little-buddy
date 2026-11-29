@@ -44,7 +44,9 @@ internal class RenderedEcho {
 internal class EchoWindow {
     private val mic = ShortArray(320)
     private val quiet = ShortArray(320)
-    private val reference = ShortArray(3360)
+    // 200 ms acoustic delay plus one 20 ms comparison window at 24 kHz.
+    // The observed head still bounds eligibility; delay alone never suppresses speech.
+    private val reference = ShortArray(24 * (200 + 20))
     private var filled = 0
     private var windowTrack: RenderedEcho? = null
 
