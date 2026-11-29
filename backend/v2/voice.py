@@ -1135,7 +1135,7 @@ class VoicePeer:
             raise
         except Exception as failure:
             if operation.valid() and operation.private_mode==operation.session.private_mode:
-                if supplier_quota(failure):failure_observer.record(self,operation,stage,failure)
+                if not isinstance(failure, TimeoutError):failure_observer.record(self,operation,stage,failure)
                 try:await self.finish_input_analysis(operation,failure=failure)
                 except StaleOperation:return
         finally:
