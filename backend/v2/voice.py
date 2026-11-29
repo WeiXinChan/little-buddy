@@ -1250,6 +1250,17 @@ class VoicePeer:
             # Replays remain rejected by exact pending-front ID and task sequence.
             self.session.revealed.intersection_update(s.name for s in self.session.pending)
 
+    def completed_card_switch(self,operation,text):
+        s=operation.session
+        owner=self.card_owner
+        return (self.fixed_solo_greeting and self.animal_cards_enabled and s is self.session and
+                not (operation.private_mode or s.private_mode or s.management_paused or self.waiting_wake or
+                     s.head or s.pending or s.response_confirmed or s.secrets) and
+                s.game.get('mode')=='guess' and owner is not None and len(owner)==4 and
+                owner[:2]==(s.session,s.topic) and owner[3] is True and
+                isinstance(text,str) and text.strip().rstrip('。！？!?') in
+                {'我们换个游戏吧','换个游戏吧','换一个游戏吧','我们换一个游戏吧'})
+
     def fresh_animal_choice(self,operation,text):
         # A fresh connection isn't proof of a prior game. Use only what this
         # peer actually heard, including a fully acknowledged solo greeting.
@@ -1491,14 +1502,15 @@ class VoicePeer:
                                               visible_image=visible_image)
                     if card is not None:operation.revision=response_revision
                 card_topic=self.session.topic
-                fresh_choice=self.fresh_animal_choice(operation,text)
+                switch_choice=self.completed_card_switch(operation,text)
+                fresh_choice=switch_choice or self.fresh_animal_choice(operation,text)
                 if fresh_choice:operation.revision=response_revision
                 if card is None and not fresh_choice and not self.session.private_mode:
                     fact_prefetch = asyncio.create_task(prefetch_facts())
                     self.track_retired(fact_prefetch)
                 if fresh_choice:
                     plan=dict(action='continue',mode='chat',rules='',roles=[],secrets={},
-                              sentences=[FRESH_ANIMAL_CHOICE],anchors={},tools=[])
+                              sentences=['你接下来想玩什么游戏？' if switch_choice else FRESH_ANIMAL_CHOICE],anchors={},tools=[])
                 else:
                     plan = card[1] if card is not None else await self.read_request(operation, 'plan', text, context)
                 self.last_guess_normalization=plan.get('_guess_normalization')
@@ -1742,7 +1754,7 @@ class VoicePeer:
                     async def items():
                         nonlocal stage
                         for index,sentence in enumerate(plan['sentences']):
-                            if len(plan['sentences']) > 1 and not opening_preflight and not (first_feedback_checked and index==0):
+                            if switch_choice or len(plan['sentences']) > 1 and not opening_preflight and not (first_feedback_checked and index==0):
                                 stage='safety'
                                 await self.review(operation, sentence, query=text or '', phase='segment',pending_guess=pending_guess,pending_visual=pending_visual)
                             yield sentence
