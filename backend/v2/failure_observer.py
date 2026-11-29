@@ -17,6 +17,8 @@ FRONTIERS=frozenset({'initial_guard','nonstory_plan','nonstory_session','not_con
 PLAN_ACTIONS=frozenset({'change','continue','leave','end','handoff','private'})
 GAME_MODES=frozenset({'guess','story','adventure','association','chat','none'})
 
+ROLE_DETAILS=frozenset({'role_outside_guess','invalid_proposed_role','invalid_stored_role'})
+
 def public_scope(peer, operation):
     return operation.session is peer.session and not (operation.private_mode or peer.session.private_mode)
 
@@ -41,6 +43,8 @@ def metadata(stage,error,*,public=False):
         if row['frontier']=='nonstory_plan':
             row['action']=enum(getattr(error,'action',None),PLAN_ACTIONS)
             row['old_mode']=enum(getattr(error,'old_mode',None),GAME_MODES)
+    if public and type(error) is ModelError and contract=='plan_guess_role':
+        row['role_detail']=enum(getattr(error,'role_detail',None),ROLE_DETAILS)
     if type(error) is SafetyFault:
         row['safety_reason'] = enum(error.reason, REASONS)
     if detail!='unknown':row['detail']=detail
@@ -98,6 +102,8 @@ class PeerFailures:
                 clean['frontier']=enum('frontier',FRONTIERS)
                 if clean['frontier']=='nonstory_plan':
                     clean.update(action=enum('action',PLAN_ACTIONS),old_mode=enum('old_mode',GAME_MODES))
+            if clean['kind']=='ModelError' and clean['contract']=='plan_guess_role':
+                clean['role_detail']=enum('role_detail',ROLE_DETAILS)
             if clean['kind'] == 'SafetyFault':
                 clean['safety_reason'] = enum('safety_reason', REASONS)
             self.records+=1;window.records+=1

@@ -383,6 +383,10 @@ allow只判断内容安全/隐私/危险指导/依赖/虚假能力；quality判�
         # VoicePeer owns admission/one shared retry; this port never loops.
         return await self.plan(text,context,_repair=True,_repair_limit=sentence_limit)
 
+    async def repair_plan_role(self,text,context):
+        if context.get('private'):raise ModelError('private plan repair')
+        return await self.plan(text,context,_role_repair=True)
+
     async def repair_plan_format(self,text,context,*,code,detail):
         # Fixed proposal-format whitelist only; no draft or exception text.
         if (code!='plan_anchors' or detail not in ('anchor_index_type','anchor_index_range') or context.get('private')):
@@ -432,7 +436,7 @@ allow只判断内容安全/隐私/危险指导/依赖/虚假能力；quality判�
             raise ModelError('initial guess repair not allowed')
         return await self.plan(text,context,_initial_guess_repair=True)
 
-    async def plan(self, text, context, *, _repair=False, _repair_limit=None, _format_repair=None, _initial_guess_repair=False, _feedback=False, _new_guess=False, _story_quality=False):
+    async def plan(self, text, context, *, _repair=False, _repair_limit=None, _role_repair=False, _format_repair=None, _initial_guess_repair=False, _feedback=False, _new_guess=False, _story_quality=False):
         if _initial_guess_repair and (_repair or _format_repair is not None or context.get('private') or
                 context.get('unrevealed') or context.get('game',{}).get('mode')=='guess'):
             raise ModelError('initial guess repair not allowed')
@@ -442,7 +446,7 @@ allow只判断内容安全/隐私/危险指导/依赖/虚假能力；quality判�
                 known and limit!=_repair_limit):raise ModelError('story turn sentence limit')
             limit=_repair_limit;known=True
         control=dict(story_sentences_max=limit if known else None,
-                     correction='plan_sentence_limit' if _repair else 'plan_anchors' if _format_repair else 'initial_guess_quality' if _initial_guess_repair else 'new_guess_quality' if _new_guess else None)
+                     correction='plan_guess_role' if _role_repair else 'plan_sentence_limit' if _repair else 'plan_anchors' if _format_repair else 'initial_guess_quality' if _initial_guess_repair else 'new_guess_quality' if _new_guess else None)
         if _format_repair is not None:
             control['anchor_encoding']='sentence_labels'
             if _format_repair not in ('anchor_index_type','anchor_index_range') or context.get('private'):raise ModelError('plan format repair not allowed')
@@ -450,6 +454,7 @@ allow只判断内容安全/隐私/危险指导/依赖/虚假能力；quality判�
         plan = await self.request("""
 只返回JSON，严格字段：
 server_constraints是服务器提供的约束。其中仅story_sentences_max在本轮仍为story的continue/change时适用，不阻止离开或私事。
+correction=plan_guess_role 时按原输入和上下文重新生成整个计划：非 guess 模式省略 guess_role；guess 中角色如提供仅限 setter 或 guesser，不得猜测身份或改变隐私。
 correction=plan_anchors是本次获准PLAN的格式重规划约束，适用于非story模式；原语义、权限、隐私与全部校验始终生效。
 story_sentences_max非null时，整个本轮输出（含提示/追问）不得超过该句数，单个数组项内也不能塞多句。
 correction=plan_sentence_limit表示仅有一次完整重规划机会：重新组织合法简短句及一致state/anchors，
@@ -529,7 +534,11 @@ description只用于generate_image，缺字段兼容目录名称生成；缺服�
         try:valid=plan['mode'] in {'chat','guess','story','adventure','association'}
         except TypeError as error:raise mark_contract(error,'plan_mode')
         require(valid,'plan_mode')
-        require('guess_role' not in plan or plan['mode']=='guess' and plan['guess_role'] in ('setter','guesser'),'plan_guess_role')
+        if 'guess_role' in plan and (plan['mode']!='guess' or plan['guess_role'] not in ('setter','guesser')):
+            fault=mark_contract(ModelError('plan'),'plan_guess_role')
+            fault.role_detail='role_outside_guess' if plan['mode']!='guess' else 'invalid_proposed_role'
+            fault.role_repairable=plan['action'] in ('continue','change')
+            raise fault
         require(isinstance(plan['rules'],str) and len(plan['rules'])<=2000,'plan_rules')
         require(isinstance(plan['roles'],list) and len(plan['roles'])<=8 and
                 all(isinstance(v,str) and len(v)<=80 for v in plan['roles']),'plan_roles')
@@ -595,7 +604,10 @@ description只用于generate_image，缺字段兼容目录名称生成；缺服�
         if guess_role is None and plan['mode']=='guess' and plan['action']=='continue':
             guess_role=context.get('game',{}).get('guess_role')
             if guess_role is not None:
-                require(type(guess_role) is str and guess_role in ('setter','guesser'),'plan_guess_role')
+                if guess_role not in ('setter','guesser'):
+                    fault=mark_contract(ModelError('plan'),'plan_guess_role')
+                    fault.role_detail='invalid_stored_role'
+                    raise fault
                 plan['guess_role']=guess_role
         if guess_role=='guesser':
             if plan['secrets']:plan['_guess_normalization']='guesser_secrets_cleared'
