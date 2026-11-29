@@ -107,7 +107,7 @@ internal class VoiceClient(private val handler: Handler, private val status: (St
     }
     private fun waitEvent(stage:PinDiagnostic.RuntimeStage,origin:PinDiagnostic.InputExpiryOrigin=PinDiagnostic.InputExpiryOrigin.NONE) {
         val decision=when(gate.lastDecision){Completion.COMPLETE->PinDiagnostic.InputDecision.COMPLETE;Completion.INCOMPLETE->PinDiagnostic.InputDecision.INCOMPLETE;Completion.THINKING->PinDiagnostic.InputDecision.THINKING;null->PinDiagnostic.InputDecision.NONE}
-        PinDiagnostic.runtime(PinDiagnostic.RuntimeEvent(stage,diagnosticScope,inputDecision=decision,inputExpiryOrigin=origin,inputProbeCount=gate.probeCount,
+        PinDiagnostic.runtime(PinDiagnostic.RuntimeEvent(stage,stopScope,inputDecision=decision,inputExpiryOrigin=origin,inputProbeCount=gate.probeCount,
             inputDeadlineBootMs=gate.responseDeadline,inputLastSpeechBootMs=gate.capturedLastSpeechBootMs,inputRevision=gate.revision))
     }
     private fun resumeEvent(stage:PinDiagnostic.RuntimeStage,deadline:Long=continuation.deadline,head:Long=player.nativeProof().observedHead,phase:String?=continuation.phase) {
@@ -123,7 +123,11 @@ internal class VoiceClient(private val handler: Handler, private val status: (St
     private val managementState = ManagementState(SystemClock::elapsedRealtime)
     @Volatile private var childBlocked = false
     private var managementPending = false
+    private var stopScope=diagnosticScope
+    fun bindDiagnosticCapture(capture:Long) { stopScope=diagnosticScope.copy(capture=capture) }
     private var socket: WebSocket? = null
+    // Owner-thread only. A rejected write carries no close code or retry authority.
+    private var rejectedWriteDeadline: Long? = null
     private var epoch = 0L
     private var sequence = 0L
     private var active = false
@@ -139,6 +143,7 @@ internal class VoiceClient(private val handler: Handler, private val status: (St
     private var nativeTrackSequence=0L
     private var localSequence=0L
     private var localTicket:Long?=null
+    private var clarificationStopReceipt: Long? = null
     private fun cancelClarification():Boolean {
         if(localTicket==null)return true
         localTicket=null
@@ -160,7 +165,7 @@ internal class VoiceClient(private val handler: Handler, private val status: (St
             check(SystemClock.elapsedRealtime()<deadline) // original admission; loading cannot renew it
             if(!isAwake || !active || childBlocked || !permitted() || quarantined || !managementState.mediaAllowed ||
                 epoch!=expectedEpoch || gate.revision!=version)return
-            localTicket=ticket;outputBusy=true
+            localTicket=ticket;clarificationStopReceipt=ticket;outputBusy=true
             player.clarify(ticket,pcm,
                 onHead={if(current())phase(ClientPhase.LOCAL_CLARIFY_HEAD)},
                 onFinished={if(current()){
@@ -209,12 +214,16 @@ internal class VoiceClient(private val handler: Handler, private val status: (St
             phases.event(kind,epoch,gate.revision,gate.capturedLastSpeechBootMs,version,seq,receivedBoot,accepted)
         }catch(_:Throwable){}
     }
+    @Volatile var renderReference: RenderedEcho? = null
+        private set
     private fun createTrack():TrackPort {
         val nativeTicket=++nativeTrackSequence
         val key=phases?.bindingKey ?: ClientPhases.Key(epoch,gate.revision,-1)
         val capturedSpeech=gate.capturedLastSpeechBootMs
+        val render=RenderedEcho()
+        renderReference=render
         fun create(route:()->Unit):TrackPort=AndroidTrack(handler,com.littlebuddy.v2.parent.ParentPlaybackSettings(childVolume.value,playbackSettings.rate,playbackSettings.durationSeconds),
-            phase=if(phases==null)null else {metric->phases.trackOwned(key,metric,capturedSpeech)},phaseAlive={ClientPhasePort.enabled()}) {
+            phase=if(phases==null)null else {metric->phases.trackOwned(key,metric,capturedSpeech)},phaseAlive={ClientPhasePort.enabled()},render=render) {
             // Android may already have queued the listener when release removes it.
             if(active && nativeTicket==nativeTrackSequence && (player.binding!=null || player.localActive))route()
         }
@@ -231,6 +240,11 @@ internal class VoiceClient(private val handler: Handler, private val status: (St
         override fun run() {
             if (!active) return
             if (!permitted()) { fail("lifecycle"); return }
+            val deadline = rejectedWriteDeadline
+            if (deadline != null && SystemClock.elapsedRealtime() >= deadline) {
+                fail("network")
+                return
+            }
             var step=PinDiagnostic.PumpStep.COMPATIBILITY
             try {
                 if(continuation.waiting) {
@@ -330,12 +344,17 @@ internal class VoiceClient(private val handler: Handler, private val status: (St
         })
     }
     private fun send(kind: String, vararg values: Pair<String, Any>): Boolean {
-        if (!active || !permitted() || continuation.waiting || (kind=="probe" && continuation.followingRevision==gate.revision)) return false
+        if (!active || !permitted() || rejectedWriteDeadline != null || continuation.waiting || (kind=="probe" && continuation.followingRevision==gate.revision)) return false
         val message = JSONObject().put("v", 2).put("type", kind).put("epoch", epoch).put("seq", sequence++)
         values.forEach { message.put(it.first, it.second) }
         val current = socket ?: return false
         continuation.sent(kind)
-        if (current.queueSize() > 64000 || !current.send(message.toString())) { fail("backpressure"); return false }
+        if (current.queueSize() > 64000) { fail("backpressure"); return false }
+        if (!current.send(message.toString())) {
+            // onFailure/onClosing classifies this socket. No retransmission of this frame.
+            rejectedWriteDeadline = SystemClock.elapsedRealtime() + 4000
+            return false
+        }
         return true
     }
     private fun receive(text: String,receivedBoot:Long=-1) {
@@ -510,7 +529,17 @@ internal class VoiceClient(private val handler: Handler, private val status: (St
                 else -> status("clarify") // Unknown recognition never resumes audio.
             }
             }
-            "revoke" -> { phases?.clear();images?.outputRevoked(); player.stop(); ackIdentity = null; hideImage() }
+            "revoke" -> {
+                // interrupt already released the old track before sending seq=0 in the new epoch.
+                // Only its one authenticated receipt may coexist with this local prompt.
+                val stopSeq = if (event.has("stop_seq")) event.get("stop_seq") else null
+                val ownReceipt = (stopSeq == 0 || stopSeq == 0L) && localTicket != null &&
+                    clarificationStopReceipt == localTicket && player.binding == null && !childBlocked
+                clarificationStopReceipt = null
+                phases?.clear(); images?.outputRevoked()
+                if (!ownReceipt) player.stop()
+                ackIdentity = null; hideImage()
+            }
             "volume" -> {
                 if(!imageScopeCurrent(event) || wireInt(event,"control_v")!=1 || !managementState.mediaAllowed ||
                     SystemClock.elapsedRealtime()>=gate.responseDeadline) return
@@ -580,16 +609,8 @@ internal class VoiceClient(private val handler: Handler, private val status: (St
             "failure" -> {
                 if (childBlocked) { fail("management"); return }
                 if (event.has("local_help")) {
-                    if (event.optString("code") != "safety") return
-                    val help = runCatching {
-                        val value = event.getJSONObject("local_help")
-                        if (value.keys().asSequence().toSet() != setOf("v", "prompt_id", "reason") ||
-                            event.getLong("revision") != gate.revision) null
-                        else helpScope.accept(event.getString("session"), event.getLong("turn"), epoch, gate.revision,
-                            value.getInt("v"), value.getString("prompt_id"), value.getString("reason"))
-                    }.getOrNull() ?: return // stale/malformed help must not close or lend authority to a newer turn
-                    PinDiagnostic.runtime(PinDiagnostic.RuntimeEvent(PinDiagnostic.RuntimeStage.CLIENT_FAIL,diagnosticScope,
-                        source=PinDiagnostic.FailSource.SERVER_SAFETY,wire=wireKind,point=wirePoint))
+                    val help = helpScope.acceptLocalHelpFailure(event, epoch, gate.revision, stopScope)
+                        ?: return
                     deliveringSafety=true
                     try { interrupt(); status("failure"); localHelp(help) }
                     finally { deliveringSafety=false }
@@ -681,7 +702,9 @@ internal class VoiceClient(private val handler: Handler, private val status: (St
         PinDiagnostic.runtime(PinDiagnostic.RuntimeEvent(PinDiagnostic.RuntimeStage.WAKE_ACCEPTED,diagnosticScope,
             wakeFrame=wakeTailFrame,readFrame=captureFrame,wakeRelativeMs=wakeRelativeMs,
             wakeLagMs=SystemClock.elapsedRealtime()-observedAt))
-        send("wake"); status("listening")
+        val queued = send("wake")
+        PinDiagnostic.inputSummary?.invoke("mono_ms=${System.nanoTime()/1000000} stage=WAKE_SEND transport=${diagnosticScope.transport} capture=${diagnosticScope.capture} queued=$queued")
+        status("listening")
     }
     fun frame(samples: ShortArray, speech: Boolean, capturedAt: Long = SystemClock.elapsedRealtime()) {
         if (childBlocked || !managementState.mediaAllowed) { samples.fill(0); return }
@@ -714,7 +737,7 @@ internal class VoiceClient(private val handler: Handler, private val status: (St
     private fun fail(code: String,pumpStep:PinDiagnostic.PumpStep=PinDiagnostic.PumpStep.NONE,retired:TransportRetirement?=null) {
         val incomplete=waitRetirement?.takeIf{code=="input_wait_expired"}
         val retirement=retired ?: transportRetirement?.takeIf{it.belongsTo(socket) && code in setOf("network","closed") && mayRetireTransport()}
-        PinDiagnostic.runtime(PinDiagnostic.RuntimeEvent(PinDiagnostic.RuntimeStage.CLIENT_FAIL,diagnosticScope,
+        PinDiagnostic.runtime(PinDiagnostic.RuntimeEvent(PinDiagnostic.RuntimeStage.CLIENT_FAIL,stopScope,
             source=PinDiagnostic.failSource(code),wire=if(code=="protocol" || code.startsWith("server_"))wireKind else PinDiagnostic.WireKind.NONE,
             point=if(code=="protocol" || code.startsWith("server_"))wirePoint else PinDiagnostic.WirePoint.NONE,pump=pumpStep,
             recoveryEligible=incomplete!=null || retirement!=null || (trustedServiceFailure && ServerFailure.entries.any{it.localCode==code && it.wakeRecoveryCandidate})))
@@ -733,6 +756,7 @@ internal class VoiceClient(private val handler: Handler, private val status: (St
         if (!deliveringSafety) failed()
     }
     private fun retireTransport():Boolean {
+        rejectedWriteDeadline=null
         val old=socket;socket=null
         val closer=closeTransport;closeTransport={}
         var quiet=true
@@ -743,7 +767,7 @@ internal class VoiceClient(private val handler: Handler, private val status: (St
         return quiet
     }
     fun close() {
-        PinDiagnostic.runtime(PinDiagnostic.RuntimeEvent(PinDiagnostic.RuntimeStage.CLIENT_CLOSE_BEGIN,diagnosticScope))
+        PinDiagnostic.runtime(PinDiagnostic.RuntimeEvent(PinDiagnostic.RuntimeStage.CLIENT_CLOSE_BEGIN,stopScope))
         phases?.clear()
         managementState.close(); entryGate.clear(); childVolume.clear(); childBlocked=true; managementPending=false
         images?.clear()
@@ -760,3 +784,25 @@ internal class VoiceClient(private val handler: Handler, private val status: (St
 
 /** A fresh SSH/socket-factory instance for one resumed authenticated transport. */
 internal class VoiceTransport(val http:OkHttpClient,val close:()->Unit)
+
+/** Emit the existing failure row only after the bound session accepts this one-shot help. */
+internal fun LocalHelpScope.acceptLocalHelpFailure(event: JSONObject, epoch: Long, revision: Long,
+    scope: PinDiagnostic.Scope): LocalHelpReason? {
+    if (event.optString("code", "") != "safety" || event.optLong("epoch", -1) != epoch ||
+        event.optLong("revision", -1) != revision) return null
+    return runCatching {
+        val value = event.getJSONObject("local_help")
+        if (value.keys().asSequence().toSet() != setOf("v", "prompt_id", "reason")) return null
+        val turn = event.getLong("turn")
+        val reason = accept(event.getString("session"), turn, epoch, revision,
+            value.getInt("v"), value.getString("prompt_id"), value.getString("reason")) ?: return null
+        val label = when (reason) {
+            LocalHelpReason.CONTENT_BLOCKED -> PinDiagnostic.HelpReason.CONTENT_BLOCKED
+            LocalHelpReason.REVIEW_UNAVAILABLE -> PinDiagnostic.HelpReason.REVIEW_UNAVAILABLE
+        }
+        PinDiagnostic.runtime(PinDiagnostic.RuntimeEvent(PinDiagnostic.RuntimeStage.CLIENT_FAIL, scope,
+            source=PinDiagnostic.FailSource.SERVER_SAFETY, wire=PinDiagnostic.WireKind.FAILURE,
+            point=PinDiagnostic.WirePoint.DISPATCH, acceptedHelp=PinDiagnostic.AcceptedHelp(label, epoch, turn, revision)))
+        reason
+    }.getOrNull()
+}

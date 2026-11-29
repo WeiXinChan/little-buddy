@@ -460,7 +460,7 @@ class VoicePeer:
                 break
             if command[0] == 'mute_flush':
                 self.invalidate_visual(keep_cache=True)
-                await self.send('revoke')
+                await self.send('revoke', **({'stop_seq': command[2]} if len(command) == 3 else {}))
             elif command[0] == 'reveal':
                 if command[1].startswith('image:'):
                     prepared=self.prepared_visual
@@ -793,7 +793,7 @@ class VoicePeer:
             self.session.heartbeat()
         elif kind == 'stop':
             session=self.session;old_generation=self.generation;prepared=self.prepared
-            self.session.interrupt()
+            self.session.interrupt(stop_seq=seq)
             self.clear_capture()
             self.suspended=False
             scope=(session,self.epoch,self.revision,session.connection,session.turn,session.output)

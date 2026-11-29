@@ -59,6 +59,6 @@ internal object CaptureClockDiagnostic {
     fun emit(error:CaptureClockFailure) { try { sink?.invoke(error) } catch(_:Throwable) { } }
 }
 
-internal enum class CapturePredicate { NONE, INPUT_BATCH_BOUND, INPUT_CAPACITY, UPLOAD_QUEUE, NATIVE_READ_COUNT, WAKE_COORDINATE }
+internal enum class CapturePredicate { NONE, INPUT_BATCH_BOUND, INPUT_CAPACITY, UPLOAD_QUEUE, UPLOAD_POST_REFUSED, UPLOAD_FRAME_AGE, UPLOAD_CONSUMER, NATIVE_READ_COUNT, WAKE_COORDINATE }
 internal class CapturePredicateFailure(val predicate:CapturePredicate):IllegalStateException("capture predicate failed")
 internal fun captureCheck(valid:Boolean,predicate:CapturePredicate) { if(!valid)throw CapturePredicateFailure(predicate) }

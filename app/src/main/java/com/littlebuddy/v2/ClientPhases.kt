@@ -73,7 +73,6 @@ internal class ClientPhases(private val scope:PinDiagnostic.Scope,private val bo
 }
 
 /** At most four increment rows per native owner; no audio or unbounded history. BOOT timestamps bracket getters. */
-internal enum class SupplyPoint { BEFORE_REFILL, AFTER_REFILL, LOCAL_REFILL, CONTENT_CONFIRMED, END }
 internal data class SupplyMetric(val point:SupplyPoint,val previousBoot:Long,val beforeBoot:Long,val afterBoot:Long,
     val previousHead:Long,val previousWritten:Long,val previousQueueEnd:Long,
     val headBefore:Long,val headAfter:Long,val written:Long,val queueEnd:Long,val base:Long,

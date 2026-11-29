@@ -31,7 +31,14 @@ internal class Capture(private val assets: AssetManager, private val owner: Hand
     private val stopRequested=AtomicBoolean(false)
     private val uploads=CaptureUploads({owner.post(it)},android.os.SystemClock::elapsedRealtime,
         { !cancelled.get() && allowed() },{data,speech,at->client.frame(data,speech,at)},
-        {terminalFailureObserved=true;requestCancel();owner.post{failed()}})
+        {predicate->
+            val current=runCatching{currentScope()}.getOrDefault(PinDiagnostic.Scope())
+            PinDiagnostic.runtime(PinDiagnostic.RuntimeEvent(PinDiagnostic.RuntimeStage.CAPTURE_FAILURE,diagnosticScope,
+                captureStage=PinDiagnostic.Stage.CAPTURE_QUEUE,capturePredicate=predicate,
+                allowed=runCatching{allowed()}.getOrDefault(false),cancelled=cancelled.get(),currentTransport=current.transport,currentCapture=current.capture,
+                capturePort=client.diagnosticPort,consumerState=runCatching{client.diagnosticState}.getOrDefault(PinDiagnostic.ConsumerState.UNKNOWN)))
+            terminalFailureObserved=true;requestCancel();owner.post{failed()}
+        })
     @Volatile private var startupHandle:CaptureBootstrap?=null
     @Volatile private var operation=PinDiagnostic.CaptureOperation.NONE
     private var lastOperation=PinDiagnostic.CaptureOperation.NONE
@@ -80,6 +87,7 @@ internal class Capture(private val assets: AssetManager, private val owner: Hand
         var aec: AcousticEchoCanceler? = null
         var wake: AbsoluteWake? = null
         val buffered = WakeSamples()
+        val echoWindow = EchoWindow()
         val frame = ShortArray(320)
         var position = 0L
         var firstAfterWake = false
@@ -108,6 +116,8 @@ internal class Capture(private val assets: AssetManager, private val owner: Hand
         }
         var requestedNativeFrames=0;var actualNativeFrames=0
         var nativeStartBeforeMs=-1L;var nativeStartAfterMs=-1L
+        var inputWindow = if (PinDiagnostic.inputSummary != null && System.nanoTime() < PinDiagnostic.inputWindowUntilNs)
+            PinDiagnostic.InputWindow(diagnosticScope) else null
         var positiveReads=0L;var zeroReads=0L
         var nativeReadCalls=0L;var nativeReturnedSamples=0L;var lastNativeReadCount=-1
         fun nativeRead(native:AudioRecord,target:ShortArray):Int {
@@ -118,6 +128,8 @@ internal class Capture(private val assets: AssetManager, private val owner: Hand
                 lastNativeReadCount=count
                 if(count>0)positiveReads++ else if(count==0)zeroReads++
                 if(count>0)nativeReturnedSamples=Math.addExact(nativeReturnedSamples,count.toLong())
+                if (inputWindow != null && System.nanoTime() >= PinDiagnostic.inputWindowUntilNs) inputWindow = null
+                if (count >= 0) inputWindow?.read(target,count,nativeReadCalls,nativeReturnedSamples)
                 return count
             }finally{operation=PinDiagnostic.CaptureOperation.NONE}
         }
@@ -221,7 +233,7 @@ internal class Capture(private val assets: AssetManager, private val owner: Hand
                 position = buffered.position
                 if (awake && idle != client.idleSerial) {
                     idle = client.idleSerial
-                    awake = false; voiced = false; uploadSamples = 0
+                    echoWindow.clear(); awake = false; voiced = false; uploadSamples = 0
                     detector = SpeechDetector(320, initialFloor = 36.0); wakeBase = wakeOrigin(position,count)
                     // Model/cache IO is forbidden on this running-recorder rearm path.
                     diagnosticStage=PinDiagnostic.Stage.CAPTURE_KWS;step=CaptureReadStep.KWS_REARM
@@ -237,6 +249,7 @@ internal class Capture(private val assets: AssetManager, private val owner: Hand
                     step=CaptureReadStep.KWS
                     operation=PinDiagnostic.CaptureOperation.KWS
                     val candidate=measured(PinDiagnostic.CaptureOperation.KWS) { wake?.accept(frame,count) }
+                    inputWindow?.decoded(count,candidate != null)
                     step=CaptureReadStep.POST_KWS
                     diagnosticStage=PinDiagnostic.Stage.CAPTURE_CLOCK
                     continuity.check()
@@ -283,8 +296,8 @@ internal class Capture(private val assets: AssetManager, private val owner: Hand
                     continue
                 }
                 if (sealed != client.inputSerial) { uploadSamples = 0; sealed = client.inputSerial }
-                detector.accept(frame, count) // V1 END is deliberately not a V2 endpoint.
-                val speech = detector.detectedSpeechInRead
+                val speech = echoWindow.feed(client.renderReference,frame,count,detector)
+                inputWindow?.classified(count,speech)
                 val now = android.os.SystemClock.elapsedRealtime()
                 if (speech) {
                     lastSpeech = now
@@ -328,7 +341,7 @@ internal class Capture(private val assets: AssetManager, private val owner: Hand
             if (!cancelled.get()) owner.post { if(!cancelled.get() && allowed())failed() }
         } finally {
             step=CaptureReadStep.CLEANUP;operation=PinDiagnostic.CaptureOperation.CLEANUP
-            uploads.cancel();frame.fill(0);startup?.clear();startupHandle=null;buffered.clear();runCatching{recording(false)}
+            echoWindow.clear();uploads.cancel();frame.fill(0);startup?.clear();startupHandle=null;buffered.clear();runCatching{recording(false)}
             // Native stop/release precedes any potentially blocking model disposal.
             var released=!attemptedNative
             synchronized(nativeLock) {

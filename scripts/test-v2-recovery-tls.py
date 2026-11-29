@@ -38,7 +38,7 @@ async def run():
   sources=[p for p in sources if p.name!='RealUnknownClient.kt']
   driver=Path(os.environ.get('RECOVERY_DRIVER_SOURCE',str(ROOT/'scripts/testing/recovery/RealRecoveryClient.kt')))
   if baseline:
-   text=driver.read_text();driver=out/'RealRecoveryClient.kt';driver.write_text(text.replace('transportRetired={retired=true},',''))
+   text=driver.read_text();driver=out/'RealRecoveryClient.kt';driver.write_text(text.replace('transportRetired={retired=true},','').replace(';if(mode!="transport_before")first.bindDiagnosticCapture(1)',''))
   sources += [driver,ROOT/'scripts/testing/recovery/TransportRetirementChecks.kt']
   sources += [capture/(n+'.kt') for n in ['Assets','Aec','Android','AbsoluteWake']]
   wake=out/'WakePort.kt';wake_text=(capture/'Wake.kt').read_text();needle='val detectedSpeechInRead get()=!android.media.AudioRecord.silent;';assert needle in wake_text
@@ -47,7 +47,7 @@ async def run():
   sources += [audio]
   media.write_text(media.read_text().replace('const val CHANNEL_OUT_MONO=1;','const val CHANNEL_IN_MONO=1;const val CHANNEL_OUT_MONO=1;'))
   owner_port.write_text(owner_port.read_text().replace('object SystemClock {@JvmField var now=100000L;@JvmStatic fun elapsedRealtime()=now;@JvmStatic fun advance(ms:Long){now+=ms}}', 'object SystemClock {@JvmField var realtime=true;@JvmField var manualNow=100000L;@JvmStatic fun elapsedRealtime()=if(realtime)System.nanoTime()/1_000_000 else manualNow;@JvmStatic fun uptimeMillis()=elapsedRealtime();@JvmStatic fun advance(ms:Long){manualNow+=ms}}'))
-  sources += [ROOT/'app/src/main/java/com/littlebuddy/v2'/(n+'.kt') for n in ['Capture','CaptureSessionPort','RecoveryHandoff','RecoveryEpisode','CaptureUploads','RecorderLease','WakeSamples','NativeReadLedger','CaptureBootstrap','CaptureClockEnvelope','CaptureClockFailure','CaptureMonotonic','WakeOrigin','NativeEvidence','NativeCaptureBuffer']]
+  sources += [ROOT/'app/src/main/java/com/littlebuddy/v2'/(n+'.kt') for n in ['Capture','RenderedEcho','CaptureSessionPort','RecoveryHandoff','RecoveryEpisode','CaptureUploads','RecorderLease','WakeSamples','NativeReadLedger','CaptureBootstrap','CaptureClockEnvelope','CaptureClockFailure','CaptureMonotonic','WakeOrigin','NativeEvidence','NativeCaptureBuffer']]
   if os.environ.get('HANDOFF_SOURCE'):sources=[Path(os.environ['HANDOFF_SOURCE']) if p.name=='RecoveryHandoff.kt' else p for p in sources]
   subprocess.run(['java','-Xmx512m','-cp',os.pathsep.join(compiler),'org.jetbrains.kotlin.cli.jvm.K2JVMCompiler','-no-stdlib','-no-reflect','-jvm-target','17','-Xfriend-paths='+str(main),'-classpath',os.pathsep.join(runtime),'-d',str(out/'classes'),*map(str,sources)],check=True)
   subprocess.run(['openssl','req','-x509','-newkey','ec','-pkeyopt','ec_paramgen_curve:P-256','-nodes','-days','1','-subj','/CN=localhost','-addext','subjectAltName=DNS:localhost,IP:127.0.0.1','-keyout',str(out/'key'),'-out',str(out/'cert')],check=True,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)

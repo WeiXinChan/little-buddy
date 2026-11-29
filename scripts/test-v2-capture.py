@@ -13,14 +13,14 @@ if os.environ.get('CAPTURE_SOURCE_BASE'):sources=[s for s in sources if s.name n
 base=Path(os.environ.get('CAPTURE_SOURCE_BASE',str(root/'app/src/main/java/com/littlebuddy/v2')))
 if os.environ.get('CAPTURE_SOURCE_BASE'):sources.append(root/'app/src/main/java/com/littlebuddy/v2/NativeCaptureBuffer.kt')
 sources += [base/(n+'.kt') for n in ['Capture','ManagementCapture','WakeSamples']]
-sources += [root/'app/src/main/java/com/littlebuddy/v2'/(n+'.kt') for n in ['Playback','NativeEvidence']]
+sources += [root/'app/src/main/java/com/littlebuddy/v2'/(n+'.kt') for n in ['Playback','NativeEvidence','RenderedEcho']]
 sources += [root/'app/src/main/java/com/littlebuddy/v2/parent/PinDiagnostic.kt']
 for n in ['ExpiryCaptureRestart','NativeCaptureBuffer','CaptureSessionPort','RecoveryHandoff','CaptureUploads','RecorderLease','EyeState','WakeOrigin','InputGate','CaptureClockFailure','CaptureClockEnvelope','NativeReadLedger','CaptureBootstrap']:
  if (base/(n+'.kt')).exists():sources.append(base/(n+'.kt'))
 if os.environ.get('HANDOFF_SOURCE'):
  sources=[Path(os.environ['HANDOFF_SOURCE']) if s.name=='RecoveryHandoff.kt' else s for s in sources]
 if os.environ.get('CAPTURE_ONLY_SOURCE'):sources=[Path(os.environ['CAPTURE_ONLY_SOURCE']) if s.name=='Capture.kt' else s for s in sources]
-sources += [root/'app/src/main/java/com/littlebuddy/v2'/(n+'.kt') for n in ['RuntimeRetryGate','RecoveryEpisode','ClientPhases']]
+sources += [root/'app/src/main/java/com/littlebuddy/v2'/(n+'.kt') for n in ['RuntimeRetryGate','RecoveryEpisode','ClientPhases','SupplyPoint']]
 with tempfile.TemporaryDirectory(dir=root,prefix='capture-tests-') as out:
  if os.environ.get('CAPTURE_ONLY_SOURCE'):
   driver=Path(out)/'ConsumerBoundaryTest.kt';text=(root/'scripts/testing/capture/ConsumerBoundaryTest.kt').read_text();text=text.replace(',\n    currentScope={PinDiagnostic.Scope(1,4,if(retire)9 else 8)}','');driver.write_text(text);sources=[driver if p.name=='ConsumerBoundaryTest.kt' else p for p in sources]

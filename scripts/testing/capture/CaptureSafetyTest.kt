@@ -15,13 +15,13 @@ class CaptureSafetyTest {
   q.cancel();zero(a+b);jobs.single().run();assertEquals(0,consumed)
  }
  @Test fun refusedPostAndOverflowWipeIncludingUnpostedRemainder(){var errors=0
-  val q=CaptureUploads({false},{1000},{true},{_,_,_->fail("consume")},{errors++})
+  val q=CaptureUploads({false},{1000},{true},{_,_,_->fail("consume")},{assertEquals(CapturePredicate.UPLOAD_POST_REFUSED,it);errors++})
   val a=batch(50);assertFalse(q.offer(a,true,1000));zero(a);assertEquals(1,errors)
-  val held=mutableListOf<Runnable>();val r=CaptureUploads({held+=it;true},{1000},{true},{_,_,_->fail("consume")},{errors++})
+  val held=mutableListOf<Runnable>();val r=CaptureUploads({held+=it;true},{1000},{true},{_,_,_->fail("consume")},{assertEquals(CapturePredicate.UPLOAD_QUEUE,it);errors++})
   val b=batch(50);val c=batch(1);assertTrue(r.offer(b,true,1000));assertFalse(r.offer(c,true,1000));zero(b+c);held.single().run();assertEquals(2,errors)
  }
  @Test fun expiryFailsRatherThanDroppingOldSamples(){val jobs=mutableListOf<Runnable>();var time=1000L;var errors=0
-  val q=CaptureUploads({jobs+=it;true},{time},{true},{_,_,_->fail("stale PCM")},{errors++})
+  val q=CaptureUploads({jobs+=it;true},{time},{true},{_,_,_->fail("stale PCM")},{assertEquals(CapturePredicate.UPLOAD_FRAME_AGE,it);errors++})
   val a=batch(21);q.offer(a,true,1000);time=2001;jobs.single().run();zero(a);assertEquals(1,errors)
  }
  @Test fun cancellationDuringDrainWipesLaterFrames(){val jobs=mutableListOf<Runnable>();var count=0;lateinit var q:CaptureUploads
@@ -88,7 +88,7 @@ class CaptureSafetyTest {
  }
 
  @Test fun consumeExceptionWipesCurrentAndRemainingBatchExactlyOnce(){val jobs=mutableListOf<Runnable>();var errors=0;var delivered=0
-  val q=CaptureUploads({jobs+=it;true},{1000},{true},{_,_,_->delivered++;error("synthetic sink failure")},{errors++})
+  val q=CaptureUploads({jobs+=it;true},{1000},{true},{_,_,_->delivered++;error("synthetic sink failure")},{assertEquals(CapturePredicate.UPLOAD_CONSUMER,it);errors++})
   q.nativeRoom(6400) // Production always configures the actual native buffer before offer.
   val a=batch(50);q.offer(a,true,1000);jobs.single().run();zero(a);assertEquals(1,delivered);assertEquals(1,errors)
  }

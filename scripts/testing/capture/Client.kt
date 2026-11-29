@@ -1,5 +1,6 @@
 package com.littlebuddy.v2
 class VoiceClient {
+ internal val renderReference:RenderedEcho? get()=null // This capture fixture has no renderer.
  @Volatile var idleSerial=0L
  @Volatile var inputSerial=0L
  val received=mutableListOf<ShortArray>()

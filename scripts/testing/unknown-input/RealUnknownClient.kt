@@ -47,7 +47,7 @@ fun main(args:Array<String>) {
                 }
             }
             ClientPhase.LOCAL_CLARIFY_END->{localEnd++;if(mode in setOf("unknown","empty","unknown_complete","local_duplicate","local_route_late","bare_interrupted"))afterWireBarrier()}
-            ClientPhase.LOCAL_CLARIFY_CANCEL->{localCancel++}
+            ClientPhase.LOCAL_CLARIFY_CANCEL->{localCancel++;if(mode=="independent_revoke")done.countDown()}
             else->Unit
         }
         if(mode=="bare_interrupted" && e.phase==ClientPhase.BOUND_RECEIVED && e.revision==0L && !firstRequest){
@@ -70,7 +70,7 @@ fun main(args:Array<String>) {
     }
     client=VoiceClient(owner,{s->
         if(s=="clarify")clarified++
-        if(waiting && mode !in setOf("unknown","empty","unknown_complete","local_duplicate","local_route_late","bare_interrupted","local_input","local_candidate","local_management","local_close","local_background","local_release_failure","asset_late","track_late","local_route_active") && s in setOf("listening","waiting_incomplete","waiting_thinking","waiting_complete") && mode !in setOf("unknown_complete","late_bound"))afterWireBarrier()
+        if(waiting && mode !in setOf("independent_revoke","unknown","empty","unknown_complete","local_duplicate","local_route_late","bare_interrupted","local_input","local_candidate","local_management","local_close","local_background","local_release_failure","asset_late","track_late","local_route_active") && s in setOf("listening","waiting_incomplete","waiting_thinking","waiting_complete") && mode !in setOf("unknown_complete","late_bound"))afterWireBarrier()
 
     },{},{_,_->},failed={failed++;done.countDown()},requiredContract=ReleaseCompatibility.CONTRACT,
         diagnosticScope=PinDiagnostic.Scope(10,20,0),permitted={allowed},
@@ -89,6 +89,7 @@ fun main(args:Array<String>) {
         println("UNKNOWN_OBS mode=$mode failed=$failed pump=$pump clarify=$clarified terminal=$phaseUnknown second_head=$secondHead old_plays=${AudioTrack.instances.firstOrNull()?.plays} released=${AudioTrack.instances.firstOrNull()?.state==0}")
         if(localHead>0)check(localVolume==0.35f){"local volume bypassed current child cap"}
         when {
+            mode=="independent_revoke"->{check(localBegin==1 && localCancel==1 && localEnd==0 && failed==0)}
             mode=="local_route_active"->{check(failed==1 && localHead==1 && localEnd==0);check(failures.single().source==PinDiagnostic.FailSource.ROUTE);check(AudioTrack.instances.all{it.state==0})}
             mode=="local_background"->{check(failed==1 && localHead==1 && localEnd==0);check(AudioTrack.instances.all{it.state==0})}
             mode in setOf("local_candidate","local_management","local_close")->{check(failed==0 && localHead==1 && localEnd==0 && localCancel==if(mode=="local_candidate")1 else 0);check(localTrack?.state==0)}

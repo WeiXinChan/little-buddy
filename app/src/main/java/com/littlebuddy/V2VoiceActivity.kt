@@ -364,7 +364,23 @@ class V2VoiceActivity : Activity() {
         if (Build.VERSION.SDK_INT >= 33) onBackInvokedDispatcher.registerOnBackInvokedCallback(
             android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT) { back() }
     }
+    private var quietLifecycleRelease = -1L
+    private fun releaseForLifecycle() {
+        val expected = transportRevision + 1
+        releaseAudio { quiet ->
+            if (quiet && expected == transportRevision) {
+                quietLifecycleRelease = expected
+                if (consumeFaultReentry()) resumeConfigured()
+            }
+        }
+    }
+    private fun consumeFaultReentry() = retryGate.consumeReentry(
+        foreground && focused && hasWindowFocus() && !managementVisible && !managementRequested &&
+            !helpVisible && !recovery.hasEpisode() && !getSystemService(KeyguardManager::class.java).isKeyguardLocked,
+        quietLifecycleRelease == transportRevision && releaseState == "released"
+    )
     private fun resumeConfigured() {
+        consumeFaultReentry()
         if(recovery.hasEpisode()){resumeLocalRecovery();return}
         if (!retryGate.automaticAllowed || !foreground || !hasWindowFocus() || managementVisible || managementRequested || helpVisible) return
         val ticket = managementRevision
@@ -481,6 +497,7 @@ class V2VoiceActivity : Activity() {
                     if(recoveryGrant==null)startChildCapture(checkNotNull(voice),ticket)
                     else if(recoveryCurrent(recoveryGrant) && handoff?.ready(checkNotNull(voice))==true) {
                         val physical=recoveryPhysicalScope;val boundary=pendingWake
+                        if(physical!=null)voice?.bindDiagnosticCapture(physical.capture)
                         if(physical!=null && boundary!=null)recovery.binding(recoveryGrant,physical,ticket,boundary)?.let(PinDiagnostic::runtime)
                     }
                 } })
@@ -531,7 +548,7 @@ class V2VoiceActivity : Activity() {
                     }
                 }
             }
-        }.also { it.start() }
+        }.also { client.bindDiagnosticCapture(recorderTicket); it.start() }
         owner.removeCallbacks(durationLimit); owner.postDelayed(durationLimit,250)
         releaseState="active"
     }
@@ -633,7 +650,11 @@ class V2VoiceActivity : Activity() {
         lifecycleDiagnostic(PinDiagnostic.RuntimeStage.ACTIVITY_PAUSE)
         foreground = false;cancelRecorders(); managementRevision++; managementRequested = false
         com.littlebuddy.v2.feedback.AndroidFeedbackRuntime.record(this,com.littlebuddy.v2.feedback.LogStage.CANCEL)
-        publicKeyFile.focusLost(); panel?.pause(); helpVisible = false; help?.stop(); stopVoice(); super.onPause()
+        publicKeyFile.focusLost(); panel?.pause(); helpVisible = false; help?.stop(); releaseForLifecycle(); super.onPause()
+    }
+    override fun onStop() {
+        retryGate.activityStopped()
+        super.onStop()
     }
     override fun dispatchTouchEvent(event: MotionEvent): Boolean {
         if (event.actionMasked == MotionEvent.ACTION_DOWN) panel?.localTouch()
@@ -652,7 +673,7 @@ class V2VoiceActivity : Activity() {
         if (!hasFocus) {
             cancelRecorders()
             managementRevision++; managementRequested = false
-            publicKeyFile.focusLost(); panel?.focusLost(); helpVisible = false; help?.stop(); stopVoice()
+            publicKeyFile.focusLost(); panel?.focusLost(); helpVisible = false; help?.stop(); releaseForLifecycle()
         } else if (foreground) {
             publicKeyFile.focusGained()
             if (managementVisible) { panel?.open(); startExitCapture(managementRevision) }

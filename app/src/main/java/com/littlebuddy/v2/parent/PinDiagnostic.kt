@@ -29,6 +29,9 @@ internal object PinDiagnostic {
     enum class FailSource { NONE, RECEIVE_PROTOCOL, PLAYBACK_PUMP, ROUTE, BACKPRESSURE, LIFECYCLE, MANAGEMENT, EXPIRED, INCOMPATIBLE, NETWORK, CLOSED, RELEASE, SERVER_TIMEOUT, SERVER_QUOTA, SERVER_VOICE, SERVER_SAFETY, SERVER_AUTH, SERVER_UNAVAILABLE, SERVER_UNKNOWN, INPUT_WAIT, OTHER }
     enum class WireKind { NONE, UNPARSED, SCOPE, OPEN, BOUND, AUDIO, DECISION, REVOKE, IMAGE, MANAGEMENT, FAILURE, SESSION_END, OTHER }
     enum class WirePoint { NONE, ENVELOPE, JSON_PARSE, DISPATCH, SCOPE_BIND, PLAYER_BIND, AUDIO_VALIDATE, AUDIO_ENQUEUE, UNKNOWN_EVENT }
+    enum class HelpReason { CONTENT_BLOCKED, REVIEW_UNAVAILABLE }
+    data class AcceptedHelp(val reason: HelpReason, val epoch: Long,
+        val turn: Long, val revision: Long)
     data class RuntimeEvent(val stage:RuntimeStage,val scope:Scope,val source:FailSource=FailSource.NONE,
         val wire:WireKind=WireKind.NONE,val point:WirePoint=WirePoint.NONE,val cancelled:Boolean=false,
         val allowed:Boolean=false,val stopRequested:Boolean=false,val nativeReleased:Boolean=false,val workerJoined:Boolean=false,
@@ -43,7 +46,34 @@ internal object PinDiagnostic {
         val capturePort:CapturePortKind=CapturePortKind.UNKNOWN,val consumerState:ConsumerState=ConsumerState.UNKNOWN,
         val consumerReason:ConsumerReason=ConsumerReason.NONE,val errorKind:Reason=Reason.OTHER_ERROR,val errorSite:Reason=Reason.SITE_UNKNOWN,
         val ledgerReads:Long=-1,val prefixPosition:Long=-1,val lastReadCount:Int=-1,val positiveReads:Long=0,val zeroReads:Long=0,
-        val inputSerial:Long=0,val sealedSerial:Long=0,val readStep:CaptureReadStep=CaptureReadStep.NONE)
+        val inputSerial:Long=0,val sealedSerial:Long=0,val readStep:CaptureReadStep=CaptureReadStep.NONE, val acceptedHelp:AcceptedHelp?=null)
+    // Installed only by the private diagnostic adapter during an explicitly enabled test.
+    @Volatile var inputWindowUntilNs = 0L
+    @Volatile var inputSummary: ((String) -> Unit)? = null
+    class InputWindow(private val scope: Scope) {
+        private var next = 0L
+        private var squares = 0L
+        private var samples = 0L
+        private var kws = 0L
+        private var hits = 0
+        private var vad = 0L
+        private var speech = 0L
+        fun decoded(count: Int, hit: Boolean) { kws += count; if (hit) hits++ }
+        fun classified(count: Int, detected: Boolean) { vad += count; if (detected) speech += count }
+        fun read(frame: ShortArray, count: Int, reads: Long, returned: Long) {
+            for (i in 0 until count) { val n = frame[i].toLong(); squares += n*n }
+            samples += count.coerceAtLeast(0)
+            val now = System.nanoTime()
+            if (now < next) return
+            val mean = squares / maxOf(1L, samples)
+            val band = when { samples == 0L -> "NO_DATA"; squares == 0L -> "ZERO"
+                mean < 32L*32 -> "LOW"; mean < 256L*256 -> "MID_LOW"
+                mean < 2048L*2048 -> "MID"; else -> "HIGH" }
+            inputSummary?.invoke("mono_ms=${now/1000000} stage=INPUT_WINDOW transport=${scope.transport} capture=${scope.capture} reads=$reads returned=$returned interval_samples=$samples rms_band=$band kws_frames=$kws hits=$hits vad_frames=$vad speech_frames=$speech")
+            next = now + 500_000_000L
+            squares = 0; samples = 0
+        }
+    }
     private val activitySequence=java.util.concurrent.atomic.AtomicLong()
     fun nextActivity()=activitySequence.incrementAndGet()
     @Volatile private var runtimeSink:((RuntimeEvent)->Unit)?=null
@@ -196,10 +226,23 @@ internal class ConfigurationFailure(val stage:ConfigurationDiagnostic.Stage,val 
 
 /** Independent phase/terminal/operation reservations INSIDE the original256-row cap. */
 internal class ConfigurationEventBudget(configurationOnly:Boolean) {
-    private val general=AtomicInteger(if(configurationOnly)62 else 158)
+    private val general=AtomicInteger(if(configurationOnly)50 else 146)
     private val configuration=if(configurationOnly)AtomicInteger(96) else null
     private fun admit(counter:AtomicInteger)=counter.getAndUpdate { if(it>0)it-1 else 0 }>0
     private val failure=AtomicInteger(2)
+    private val help=AtomicInteger(4)
+    private val stopStages=setOf(PinDiagnostic.RuntimeStage.CLIENT_FAIL,PinDiagnostic.RuntimeStage.INPUT_DEADLINE,
+        PinDiagnostic.RuntimeStage.CLIENT_CLOSE_BEGIN)
+    private val stopScopes=mutableSetOf<PinDiagnostic.Scope>()
+    // One first-stop opportunity per bound tuple, capped for the lifetime of this budget.
+    @Synchronized private fun firstStop(scope:PinDiagnostic.Scope):Boolean =
+        scope.activity>0 && scope.transport>=0 && scope.capture>0 && stopScopes.size<8 && stopScopes.add(scope)
+    fun stopEvent(event:PinDiagnostic.RuntimeEvent):Boolean {
+        return if(event.stage==PinDiagnostic.RuntimeStage.CLIENT_FAIL &&
+            event.source==PinDiagnostic.FailSource.SERVER_SAFETY && event.acceptedHelp!=null) admit(help)
+        else if (event.stage in stopStages && firstStop(event.scope)) true
+        else general()
+    }
     fun failure()=admit(failure)
     private val critical=AtomicInteger(16)
     private val operation=AtomicInteger(32)

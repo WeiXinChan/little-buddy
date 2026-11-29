@@ -14,6 +14,13 @@ internal object AndroidPinDiagnostic {
         try {
             val queue = ConcurrentLinkedQueue<String>()
             val budget = ConfigurationEventBudget(BuildConfig.CONFIGURATION_DIAGNOSTIC_ONLY)
+            if (Log.isLoggable("V2InputWindow", Log.DEBUG) && BuildConfig.V2_DEVICE_PRESET) {
+                val remaining = AtomicInteger(220)
+                PinDiagnostic.inputWindowUntilNs = System.nanoTime() + 90_000_000_000L
+                PinDiagnostic.inputSummary = { row ->
+                    if (System.nanoTime() < PinDiagnostic.inputWindowUntilNs && remaining.getAndDecrement() > 0) queue.offer(row)
+                }
+            }
             val writer = Thread({
                 // Finite lifetime; dropped events after expiry never accumulate.
                 val until = System.nanoTime() + 15L * 60 * 1_000_000_000
@@ -40,6 +47,8 @@ internal object AndroidPinDiagnostic {
             }
             PinDiagnostic.installRuntime { event ->
                 val admitted=when(event.stage) {
+                    PinDiagnostic.RuntimeStage.CLIENT_FAIL,PinDiagnostic.RuntimeStage.INPUT_DEADLINE,
+                    PinDiagnostic.RuntimeStage.CLIENT_CLOSE_BEGIN -> budget.stopEvent(event)
                     PinDiagnostic.RuntimeStage.CAPTURE_FAILURE -> budget.failure()
                     PinDiagnostic.RuntimeStage.WAKE_ACCEPTED,
                     PinDiagnostic.RuntimeStage.WORKER_JOINED,PinDiagnostic.RuntimeStage.CAPTURE_RELEASE,
@@ -59,7 +68,8 @@ internal object AndroidPinDiagnostic {
                         PinDiagnostic.RuntimeStage.INPUT_PROBE,PinDiagnostic.RuntimeStage.ENDPOINT_DECISION,PinDiagnostic.RuntimeStage.INPUT_DEADLINE,PinDiagnostic.RuntimeStage.INPUT_WAIT_EXPIRED -> "input_expiry_origin=${event.inputExpiryOrigin.name} input_decision=${event.inputDecision.name} input_probe_count=${event.inputProbeCount} input_deadline_boot_ms=${event.inputDeadlineBootMs} input_last_speech_boot_ms=${event.inputLastSpeechBootMs} input_revision=${event.inputRevision}"
                         PinDiagnostic.RuntimeStage.RESUME_OFFER,PinDiagnostic.RuntimeStage.RESUME_BEGIN,
                         PinDiagnostic.RuntimeStage.RESUME_ACCEPTED,PinDiagnostic.RuntimeStage.RESUME_REJECTED -> "resume_phase=${event.resumePhase.name} resume_deadline_boot_ms=${event.resumeDeadlineBootMs} resume_head=${event.resumeHead} resume_epoch=${event.resumeEpoch} resume_revision=${event.resumeRevision}"
-                        PinDiagnostic.RuntimeStage.CLIENT_FAIL -> "pump=${event.pump.name} recovery_eligible=${event.recoveryEligible}"
+                        PinDiagnostic.RuntimeStage.CLIENT_FAIL -> "pump=${event.pump.name} recovery_eligible=${event.recoveryEligible}" +
+                            (event.acceptedHelp?.let { " local_help=${it.reason.name} epoch=${it.epoch} turn=${it.turn} revision=${it.revision}" } ?: "")
                         PinDiagnostic.RuntimeStage.CAPTURE_BUFFER -> "requested_native_frames=${event.requestedNativeFrames} actual_native_frames=${event.actualNativeFrames} credited_native_frames=${event.creditedNativeFrames}"
                         PinDiagnostic.RuntimeStage.CAPTURE_OPERATION -> "operation=${event.operation.name} duration_ns=${event.operationNs} cancelled=${event.cancelled} allowed=${event.allowed} stop_requested=${event.stopRequested} native_released=${event.nativeReleased}"
                         PinDiagnostic.RuntimeStage.WAKE_ACCEPTED -> "wake_frame=${event.wakeFrame} read_frame=${event.readFrame} wake_relative_ms=${event.wakeRelativeMs} lag_ms=${event.wakeLagMs}"

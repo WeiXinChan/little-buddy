@@ -4,7 +4,7 @@ package com.littlebuddy.v2
  * At most one 16000-sample ring may wait; overflow/age is continuity loss, never arbitrary dropping. */
 internal class CaptureUploads(private val post:(Runnable)->Boolean, private val now:()->Long,
     private val allowed:()->Boolean,private val consume:(ShortArray,Boolean,Long)->Unit,
-    private val failed:()->Unit,private val capacity:Int=16000,private var maxAgeMs:Long=1000) {
+    private val failed:(CapturePredicate)->Unit,private val capacity:Int=16000,private var maxAgeMs:Long=1000) {
     private data class Frame(val pcm:ShortArray,val speech:Boolean,val capturedAt:Long)
     private val queue=ArrayDeque<Frame>()
     private var samples=0
@@ -52,8 +52,8 @@ internal class CaptureUploads(private val post:(Runnable)->Boolean, private val 
                 if(!scheduled && queue.isNotEmpty()){scheduled=true;schedule=true}
             }
         }
-        if(failure)failed()
-        if(schedule && !post(drain)) { synchronized(this){cancelled=true;clear();scheduled=false};failed();return false }
+        if(failure)failed(CapturePredicate.UPLOAD_QUEUE)
+        if(schedule && !post(drain)) { synchronized(this){cancelled=true;clear();scheduled=false};failed(CapturePredicate.UPLOAD_POST_REFUSED);return false }
         return synchronized(this){!cancelled}
     }
     private fun drain() {
@@ -65,9 +65,9 @@ internal class CaptureUploads(private val post:(Runnable)->Boolean, private val 
             }
             try {
                 val age=now()-frame.capturedAt
-                check(age in 0..maxAgeMs){"capture continuity expired"}
+                if(age !in 0..maxAgeMs) { cancel();failed(CapturePredicate.UPLOAD_FRAME_AGE);return }
                 if(allowed())consume(frame.pcm,frame.speech,frame.capturedAt) else cancel()
-            } catch(_:Exception) {cancel();failed()}
+            } catch(_:Exception) {cancel();failed(CapturePredicate.UPLOAD_CONSUMER)}
             finally {frame.pcm.fill(0)}
         }
     }
