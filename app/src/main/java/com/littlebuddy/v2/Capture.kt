@@ -80,6 +80,7 @@ internal class Capture(private val assets: AssetManager, private val owner: Hand
         var aec: AcousticEchoCanceler? = null
         var wake: AbsoluteWake? = null
         val buffered = WakeSamples()
+        val echoWindow = EchoWindow()
         val frame = ShortArray(320)
         var position = 0L
         var firstAfterWake = false
@@ -221,7 +222,7 @@ internal class Capture(private val assets: AssetManager, private val owner: Hand
                 position = buffered.position
                 if (awake && idle != client.idleSerial) {
                     idle = client.idleSerial
-                    awake = false; voiced = false; uploadSamples = 0
+                    echoWindow.clear(); awake = false; voiced = false; uploadSamples = 0
                     detector = SpeechDetector(320, initialFloor = 36.0); wakeBase = wakeOrigin(position,count)
                     // Model/cache IO is forbidden on this running-recorder rearm path.
                     diagnosticStage=PinDiagnostic.Stage.CAPTURE_KWS;step=CaptureReadStep.KWS_REARM
@@ -283,8 +284,7 @@ internal class Capture(private val assets: AssetManager, private val owner: Hand
                     continue
                 }
                 if (sealed != client.inputSerial) { uploadSamples = 0; sealed = client.inputSerial }
-                detector.accept(frame, count) // V1 END is deliberately not a V2 endpoint.
-                val speech = detector.detectedSpeechInRead
+                val speech = echoWindow.feed(client.renderReference,frame,count,detector)
                 val now = android.os.SystemClock.elapsedRealtime()
                 if (speech) {
                     lastSpeech = now
@@ -328,7 +328,7 @@ internal class Capture(private val assets: AssetManager, private val owner: Hand
             if (!cancelled.get()) owner.post { if(!cancelled.get() && allowed())failed() }
         } finally {
             step=CaptureReadStep.CLEANUP;operation=PinDiagnostic.CaptureOperation.CLEANUP
-            uploads.cancel();frame.fill(0);startup?.clear();startupHandle=null;buffered.clear();runCatching{recording(false)}
+            echoWindow.clear();uploads.cancel();frame.fill(0);startup?.clear();startupHandle=null;buffered.clear();runCatching{recording(false)}
             // Native stop/release precedes any potentially blocking model disposal.
             var released=!attemptedNative
             synchronized(nativeLock) {

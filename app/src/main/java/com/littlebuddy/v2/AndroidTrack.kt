@@ -9,9 +9,11 @@ import android.os.Handler
 
 internal class AndroidTrack(handler: Handler,
     private val settings: com.littlebuddy.v2.parent.ParentPlaybackSettings = com.littlebuddy.v2.parent.ParentPlaybackSettings(),
-    private val phase:((TrackMetric)->Unit)?=null, private val phaseAlive:()->Boolean={true}, routeLost: () -> Unit) : TrackPort {
+    private val phase:((TrackMetric)->Unit)?=null, private val phaseAlive:()->Boolean={true}, private val render: RenderedEcho?=null, routeLost: () -> Unit) : TrackPort {
     private val track: AudioTrack
     private var route: Int? = null
+    private var volume=settings.volume
+    private var startedPlayback=false
     private var muted=false
     private var written=0L
     private var sampledPlay=false
@@ -75,11 +77,12 @@ internal class AndroidTrack(handler: Handler,
             throw failure
         }
     }
-    override val head get() = track.playbackHeadPosition.toLong() and 0xffffffffL
+    override val head get() = (track.playbackHeadPosition.toLong() and 0xffffffffL).also { render?.head(it) }
     override fun write(pcm: ShortArray, offset: Int):Int {
         val diagnostic=if(supplyEnabled())supplyTrace else null
         val before=if(diagnostic!=null)android.os.SystemClock.elapsedRealtime() else -1L
         val count=track.write(pcm,offset,pcm.size-offset,AudioTrack.WRITE_NON_BLOCKING)
+        if(count>0)render?.write(pcm,offset,count)
         if(diagnostic!=null)diagnostic.write(count,pcm.size-offset,before,android.os.SystemClock.elapsedRealtime())
         if(phase!=null && count in 1..(pcm.size-offset))written+=count
         return count
@@ -90,6 +93,8 @@ internal class AndroidTrack(handler: Handler,
         if(first){sampledPlay=true;startUnderruns=underruns();supplyTrace?.seed(startUnderruns,written)}
         measured(ClientPhase.TRACK_PLAY) { track.play();if(first)afterPlayUnderruns=underruns() }
         measured(ClientPhase.TRACK_PARAMS) { track.playbackParams = android.media.PlaybackParams().setSpeed(settings.rate / 100f).setPitch(1f) }
+        startedPlayback=true
+        updateRenderState()
     }
     private inline fun measured(stage:ClientPhase,block:()->Unit) {
         val before=if(phase!=null)System.nanoTime() else 0L;var success=false
@@ -99,14 +104,18 @@ internal class AndroidTrack(handler: Handler,
                 snapshotValid=startUnderruns>=0 && afterPlayUnderruns>=0))}catch(_:Throwable){}
         }
     }
-    override fun pause() = track.pause()
+    private fun updateRenderState() { render?.playing(startedPlayback && !muted && volume>0 && settings.rate==100) }
+    override fun pause() { startedPlayback=false; updateRenderState(); track.pause() }
     override fun setVolume(percent: Int): Boolean {
         require(percent in 0..100)
-        return muted || track.setVolume(percent/100f)==AudioTrack.SUCCESS
+        if (!muted && track.setVolume(percent/100f)!=AudioTrack.SUCCESS) return false
+        volume=percent
+        updateRenderState()
+        return true
     }
-    override fun mute() { muted=true; check(track.setVolume(0f) == AudioTrack.SUCCESS) }
-    override fun flush() = track.flush()
-    override fun stop() { track.stop(); check(track.playState == AudioTrack.PLAYSTATE_STOPPED) }
+    override fun mute() { muted=true; render?.playing(false); check(track.setVolume(0f) == AudioTrack.SUCCESS) }
+    override fun flush() { render?.clear(); track.flush() }
+    override fun stop() { startedPlayback=false; updateRenderState(); track.stop(); check(track.playState == AudioTrack.PLAYSTATE_STOPPED) }
     private fun supplyEnabled():Boolean=try{phase!=null && phaseAlive()}catch(_:Throwable){false}
     override fun supply(point:SupplyPoint,written:Long,queueEnd:Long,base:Long,suspended:Boolean) {
         if(!supplyEnabled()){supplyTrace=null;return}
@@ -132,6 +141,7 @@ internal class AndroidTrack(handler: Handler,
         report(ClientPhase.TRACK_END,true)
     }
     override fun release() {
+        render?.clear()
         if(phase!=null && endReason==TrackEndReason.NONE)ending(TrackEndReason.CANCELLED)
         val releaseUnderruns=if(phase!=null)underruns() else -1
         val releaseHead=if(phase!=null)observedHead() else -1L

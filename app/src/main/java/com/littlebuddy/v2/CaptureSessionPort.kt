@@ -4,6 +4,7 @@ package com.littlebuddy.v2
  * stage takes ownership (including rejection) iff it returns true. */
 internal data class WakeBoundary(val boot:Long,val tail:Long,val observed:Long,val relativeMs:Long)
 internal interface CaptureSessionPort {
+    val renderReference: RenderedEcho? get()=null
     val diagnosticPort get()=com.littlebuddy.v2.parent.PinDiagnostic.CapturePortKind.UNKNOWN
     val diagnosticState get()=com.littlebuddy.v2.parent.PinDiagnostic.ConsumerState.UNKNOWN
     val diagnosticReason get()=com.littlebuddy.v2.parent.PinDiagnostic.ConsumerReason.NONE
@@ -19,6 +20,7 @@ internal interface CaptureSessionPort {
     fun cancel() {}
 }
 internal class ClientCapturePort(private val client:VoiceClient):CaptureSessionPort {
+    override val renderReference get()=client.renderReference
     override val diagnosticPort get()=com.littlebuddy.v2.parent.PinDiagnostic.CapturePortKind.DIRECT
     override val diagnosticState get()=com.littlebuddy.v2.parent.PinDiagnostic.ConsumerState.DIRECT
     override val idleSerial get()=client.idleSerial

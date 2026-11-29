@@ -209,12 +209,16 @@ internal class VoiceClient(private val handler: Handler, private val status: (St
             phases.event(kind,epoch,gate.revision,gate.capturedLastSpeechBootMs,version,seq,receivedBoot,accepted)
         }catch(_:Throwable){}
     }
+    @Volatile var renderReference: RenderedEcho? = null
+        private set
     private fun createTrack():TrackPort {
         val nativeTicket=++nativeTrackSequence
         val key=phases?.bindingKey ?: ClientPhases.Key(epoch,gate.revision,-1)
         val capturedSpeech=gate.capturedLastSpeechBootMs
+        val render=RenderedEcho()
+        renderReference=render
         fun create(route:()->Unit):TrackPort=AndroidTrack(handler,com.littlebuddy.v2.parent.ParentPlaybackSettings(childVolume.value,playbackSettings.rate,playbackSettings.durationSeconds),
-            phase=if(phases==null)null else {metric->phases.trackOwned(key,metric,capturedSpeech)},phaseAlive={ClientPhasePort.enabled()}) {
+            phase=if(phases==null)null else {metric->phases.trackOwned(key,metric,capturedSpeech)},phaseAlive={ClientPhasePort.enabled()},render=render) {
             // Android may already have queued the listener when release removes it.
             if(active && nativeTicket==nativeTrackSequence && (player.binding!=null || player.localActive))route()
         }

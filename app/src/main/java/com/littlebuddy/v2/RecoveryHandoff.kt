@@ -26,6 +26,7 @@ internal class RecoveryHandoff(private val now:()->Long,private val post:(Runnab
     private var lastWakeIdleSerial=-1L
     private val cueRevoked=java.util.concurrent.atomic.AtomicBoolean(false)
     val cuePermitted get()=!cueRevoked.get()
+    override val renderReference get()=synchronized(this){if(state==State.LIVE)client?.renderReference else null}
     override val diagnosticPort get()=com.littlebuddy.v2.parent.PinDiagnostic.CapturePortKind.RECOVERY
     override val diagnosticState get()=com.littlebuddy.v2.parent.PinDiagnostic.ConsumerState.valueOf(state.name)
     override val diagnosticReason get()=rejection?.let{com.littlebuddy.v2.parent.PinDiagnostic.ConsumerReason.valueOf(it.name)}
