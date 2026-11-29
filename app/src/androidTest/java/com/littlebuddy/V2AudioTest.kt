@@ -28,8 +28,8 @@ class V2AudioTest {
         assumeNotNull(address,token)
         return Pair(checkNotNull(address),checkNotNull(token))
     }
-    private fun await(message: String, condition: () -> Boolean) {
-        val deadline=SystemClock.elapsedRealtime()+5000
+    private fun await(message: String, timeoutMs:Long=5000, condition: () -> Boolean) {
+        val deadline=SystemClock.elapsedRealtime()+timeoutMs
         while (!condition() && SystemClock.elapsedRealtime()<deadline) Thread.sleep(20)
         assertTrue(message,condition())
     }
@@ -128,6 +128,84 @@ class V2AudioTest {
             val recovered=start(activity,address,token)
             assertNotEquals(before.player.binding,recovered.player.binding)
         } finally { finish(activity) }
+    }
+
+    // Dedicated configured fixture only. The test never supplies credentials or starts voice.
+    @Test fun normalBackThenLauncherAutomaticallyRestoresOneConnection() = backLaunch("natural")
+    @Test fun earlyFocusNotificationBeforeNewResume() = backLaunch("early")
+    @Test fun newWindowFocusDelayedUntilAfterResume() = backLaunch("late")
+    private fun backLaunch(schedule:String) {
+        assumeTrue(args.getString("v2SavedBackFixture")=="1")
+        assertEquals(PackageManager.PERMISSION_GRANTED,context.checkSelfPermission(Manifest.permission.RECORD_AUDIO))
+        checkNotNull(com.littlebuddy.v2.parent.AndroidParentRuntime.existing(context)?.childConfiguration()?.connection) { "saved runnable configuration required" }.requireRunnable()
+        val diag=com.littlebuddy.v2.parent.PinDiagnostic
+        val app=context.applicationContext as android.app.Application
+        val ready=java.util.concurrent.atomic.AtomicInteger()
+        val connects=java.util.concurrent.atomic.AtomicInteger()
+        val instances=java.util.concurrent.CopyOnWriteArrayList<V2VoiceActivity>()
+        val order=java.util.concurrent.CopyOnWriteArrayList<String>()
+        val callbacks=object:android.app.Application.ActivityLifecycleCallbacks {
+            override fun onActivityCreated(a:android.app.Activity,b:Bundle?) {
+                if(a !is V2VoiceActivity)return
+                instances.add(a)
+                a.window.decorView.viewTreeObserver.addOnWindowFocusChangeListener { if(it)order.add("focus") }
+            }
+            override fun onActivityResumed(a:android.app.Activity){if(a is V2VoiceActivity){
+                order.add("resume")
+                if(instances.size==2 && schedule=="late")a.window.decorView.post{
+                    a.window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE)
+                }
+            }}
+            override fun onActivityStarted(a:android.app.Activity){
+                if(a !is V2VoiceActivity)return
+                if(instances.size==2)when(schedule){
+                    "early" -> {order.add("early-notification");a.onWindowFocusChanged(true)}
+                    "late" -> a.window.addFlags(android.view.WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE)
+                }
+                diag.install { _,_,stage,reason ->
+                    if(stage.name=="PROTOCOL" && reason.name=="READY")ready.incrementAndGet()
+                    if(stage.name=="WSS" && reason.name=="BEGIN")connects.incrementAndGet()
+                }
+            }
+            override fun onActivityPaused(a:android.app.Activity){}
+            override fun onActivityStopped(a:android.app.Activity){}
+            override fun onActivitySaveInstanceState(a:android.app.Activity,b:Bundle){}
+            override fun onActivityDestroyed(a:android.app.Activity){}
+        }
+        val launcher=checkNotNull(context.packageManager.getLaunchIntentForPackage(context.packageName))
+        val pid=android.os.Process.myPid()
+        app.registerActivityLifecycleCallbacks(callbacks)
+        try {
+            var lastSession:Int?=null
+            for(turn in 1..2){
+                order.clear()
+                context.startActivity(Intent(launcher))
+                await("new default Activity") { instances.size==turn }
+                val activity=instances.last()
+                var first=RecorderProof()
+                await("saved configuration auto-connect and native READ",30000) {
+                    first=observe(activity).recorder
+                    first.recording && first.frames>0 && first.session!=null && ready.get()==turn
+                }
+                await("same recorder continues reading") {
+                    val next=observe(activity).recorder
+                    next.recording && next.session==first.session && next.frames>first.frames
+                }
+                assertEquals(turn,ready.get());assertEquals(turn,connects.get())
+                assertNotEquals(lastSession,first.session);lastSession=first.session
+                assertEquals(pid,android.os.Process.myPid())
+                assertTrue(order.containsAll(listOf("focus","resume")))
+                if(turn==2 && schedule=="early")assertTrue(order.indexOf("early-notification") in 0 until order.indexOf("resume"))
+                if(turn==2 && schedule=="late")assertTrue(order.indexOf("resume") < order.indexOf("focus"))
+                instrumentation.sendStatus(7,Bundle().apply{putString("back_launch_order",order.joinToString(","))})
+                instrumentation.sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK)
+                await("BACK destroys instance") { activity.isDestroyed }
+            }
+        } finally {
+            app.unregisterActivityLifecycleCallbacks(callbacks)
+            instances.lastOrNull()?.let{if(!it.isDestroyed && !it.isFinishing)finish(it)}
+            diag.install(null)
+        }
     }
 
     @Test fun startupFailureCannotPassNativeReadiness() {
