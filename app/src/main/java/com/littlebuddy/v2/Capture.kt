@@ -23,6 +23,7 @@ internal class Capture(private val assets: AssetManager, private val owner: Hand
     constructor(assets:AssetManager,owner:Handler,client:VoiceClient,allowed:()->Boolean={true},
         recording:(Boolean)->Unit={},diagnosticScope:PinDiagnostic.Scope=PinDiagnostic.Scope(),
         modelDirectory:java.io.File?=null,currentScope:()->PinDiagnostic.Scope={diagnosticScope},failed:()->Unit):this(assets,owner,ClientCapturePort(client),allowed,recording,diagnosticScope,modelDirectory,currentScope,failed)
+    var onClockReady: (() -> Unit)? = null
     private val started=AtomicBoolean(false)
     private val cancelled = AtomicBoolean(false)
     @Volatile private var lease:RecorderLease?=null
@@ -209,6 +210,7 @@ internal class Capture(private val assets: AssetManager, private val owner: Hand
                 nativeRead(native,target)
             },
                 {!cancelled.get() && allowed()},{Thread.sleep(5)})
+            onClockReady?.let { ready -> owner.post { if (!cancelled.get() && allowed()) ready() } }
             diagnosticStage=PinDiagnostic.Stage.CAPTURE_READ
             PinDiagnostic.event(diagnosticStage,PinDiagnostic.Reason.READY)
             while (!cancelled.get()) {

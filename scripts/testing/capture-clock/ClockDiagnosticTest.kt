@@ -19,6 +19,18 @@ class ClockDiagnosticTest {
   val stale=failure(CaptureClockReason.TIMESTAMP_STALE){ledger.check()}
   assertEquals(150_000_000L,stale.evidence.ageNs);assertEquals(640L,ledger.readSamples)
  }
+ @Test fun returnedPcmCannotRenewMissingOrStationaryStamp() {
+  for(missing in listOf(false,true)){
+   var now=0L;var stamp:CaptureStamp?=CaptureStamp(0,0)
+   val ledger=NativeReadLedger(3200,{now},{now}){stamp};ledger.check()
+   now=20;stamp=CaptureStamp(320,20_000_000);ledger.read(320)
+   if(missing)stamp=null
+   now=140
+   val err=failure(CaptureClockReason.TIMESTAMP_STALE){ledger.read(320)}
+   assertEquals(320L,ledger.readSamples);assertEquals(!missing,err.evidence.stampReturned)
+   assertEquals(20_000_000L,err.evidence.stampNs);assertEquals(120_000_000L,err.evidence.ageNs)
+  }
+ }
  @Test fun pairPhaseRegressionRelabelAndBridgeRemainFailclosed() {
   fun run(reason:CaptureClockReason,stamp:CaptureStamp,bootOffset:Long=0) {
    var now=0L;var boot=0L;var s=CaptureStamp(0,0)

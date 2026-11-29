@@ -44,7 +44,7 @@ async def run():
   subprocess.run(['keytool','-importcert','-noprompt','-alias','fixture','-file',str(out/'cert'),'-keystore',str(out/'trust.p12'),'-storetype','PKCS12','-storepass','fixture-only'],check=True,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
   tls=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER);tls.load_cert_chain(out/'cert',out/'key')
   contract='v2-voice2-safety1-images2-volume1-management1-end1'
-  modes=['unknown'] if baseline else ['capacity','unknown','independent_revoke','unknown_complete','empty','incomplete','thinking','stop','noise','stale_epoch','stale_revision','stale_new_input','expired','management','cancel','provider','release_failure','late_bound','local_input','local_candidate','local_management','local_close','local_background','local_release_failure','asset_late','local_duplicate','local_route_late','local_route_active','bare_interrupted','tone_bare','track_late']
+  modes=['unknown'] if baseline else ['stale_recorder','capacity','unknown','independent_revoke','unknown_complete','empty','incomplete','thinking','stop','noise','stale_epoch','stale_revision','stale_new_input','expired','management','cancel','provider','release_failure','late_bound','local_input','local_candidate','local_management','local_close','local_background','local_release_failure','asset_late','local_duplicate','local_route_late','local_route_active','bare_interrupted','tone_bare','track_late']
   if os.environ.get('UNKNOWN_CASE'):
    assert os.environ['UNKNOWN_CASE'] in modes;modes=[os.environ['UNKNOWN_CASE']]
   for mode in modes:
@@ -57,17 +57,17 @@ async def run():
     try:
      async for raw in ws:
       event=json.loads(raw);kind=event['type']
-      if mode=='capacity' and kind=='wake':
+      if mode in {'capacity','stale_recorder'} and kind=='wake' and epoch==0:
        capacity_peer=VoicePeer(ws,object(),object());capacity_peer.sequence=event['seq']-1
       if capacity_peer is not None and kind in {'wake','advance','input','stop'}:
        before=len(capacity_peer.capture);await capacity_peer.handle(raw)
-       if kind=='stop':assert before==299840*2 and not capacity_peer.capture
+       if kind=='stop':assert before==(299840 if mode=='capacity' else 320)*2 and not capacity_peer.capture
        if kind=='input' and epoch==1:
         import struct
         assert bytes(capacity_peer.capture)==struct.pack('<320h',*range(-160,160));capacity_peer=None
       if kind=='scope':await send('scope',protocol_contract=contract,management_v=1,state='active')
       elif kind=='advance':revision=event['revision']
-      elif kind=='input' and mode=='capacity':
+      elif kind=='input' and mode in {'capacity','stale_recorder'}:
        import base64
        wire_samples[epoch]=wire_samples.get(epoch,0)+len(base64.b64decode(event['pcm']))//2
       elif kind=='wake_solo':await send('open')
@@ -129,8 +129,8 @@ async def run():
     finally:
      if process.returncode is None:
       process.kill();await process.wait()
-   if mode=='capacity':
-    assert list(wire_samples.values())==[299840,320] and len(stop_epochs)==2,(wire_samples,stop_epochs)
+   if mode in {'capacity','stale_recorder'}:
+    assert list(wire_samples.values())==[299840 if mode=='capacity' else 320,320] and len(stop_epochs)==2,(wire_samples,stop_epochs)
     print('CAPACITY_WIRE',wire_samples,stop_epochs,flush=True)
    assert not peer_errors and len(peer_facts)==1,(mode,'peer/ACK proof failed')
    print('UNKNOWN_PEER mode='+mode+' old_acks_after_resolution='+str(peer_facts[0]['old_acks_after_resolution']),flush=True)
