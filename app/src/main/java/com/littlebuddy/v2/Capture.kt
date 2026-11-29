@@ -18,7 +18,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 internal class Capture(private val assets: AssetManager, private val owner: Handler,
                        private val client: CaptureSessionPort, private val allowed: () -> Boolean = { true },
                        private val recording: (Boolean)->Unit = {},
-                       private val diagnosticScope:PinDiagnostic.Scope=PinDiagnostic.Scope(),
+                       val diagnosticScope:PinDiagnostic.Scope=PinDiagnostic.Scope(),
                        private val modelDirectory:java.io.File?=null, private val currentScope:()->PinDiagnostic.Scope={diagnosticScope},private val failed: () -> Unit) {
     constructor(assets:AssetManager,owner:Handler,client:VoiceClient,allowed:()->Boolean={true},
         recording:(Boolean)->Unit={},diagnosticScope:PinDiagnostic.Scope=PinDiagnostic.Scope(),

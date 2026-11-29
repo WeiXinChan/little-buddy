@@ -26,8 +26,8 @@ fun main(args:Array<String>) {
             if(failed>0){done.countDown();return@postDelayed}
             if(expectedFault){done.countDown();return@postDelayed}
             val old=AudioTrack.instances.first()
-            check(old.plays==if(mode=="noise")2 else if(mode=="bare_interrupted")0 else 1){"old audio replayed"}
-            if(mode in setOf("unknown","empty","unknown_complete","local_duplicate","local_route_late","bare_interrupted","stop"))check(old.state==AudioTrack.STATE_UNINITIALIZED)
+            check(old.plays==if(mode=="noise")2 else if(mode in setOf("bare_interrupted","tone_bare"))0 else 1){"old audio replayed"}
+            if(mode in setOf("unknown","empty","unknown_complete","local_duplicate","local_route_late","tone_bare","bare_interrupted","stop"))check(old.state==AudioTrack.STATE_UNINITIALIZED)
             newSpeech()
         },50)
     }
@@ -46,12 +46,31 @@ fun main(args:Array<String>) {
                     "local_route_active"->{val track=AudioTrack.instances.last();track.savedRoute?.onRoutingChanged(track);track.routedDevice=android.media.AudioDeviceInfo(9);track.savedRoute?.onRoutingChanged(track)}
                 }
             }
-            ClientPhase.LOCAL_CLARIFY_END->{localEnd++;if(mode in setOf("unknown","empty","unknown_complete","local_duplicate","local_route_late","bare_interrupted"))afterWireBarrier()}
+            ClientPhase.LOCAL_CLARIFY_END->{localEnd++;if(mode in setOf("unknown","empty","unknown_complete","local_duplicate","local_route_late","tone_bare","bare_interrupted"))afterWireBarrier()}
             ClientPhase.LOCAL_CLARIFY_CANCEL->{localCancel++;if(mode=="independent_revoke")done.countDown()}
             else->Unit
         }
-        if(mode=="bare_interrupted" && e.phase==ClientPhase.BOUND_RECEIVED && e.revision==0L && !firstRequest){
-            firstRequest=true;owner.postDelayed({newSpeech()},20)
+        if(mode in setOf("bare_interrupted","tone_bare") && e.phase==ClientPhase.BOUND_RECEIVED && e.revision==0L && !firstRequest){
+            firstRequest=true;owner.postDelayed({
+                if(mode=="bare_interrupted")newSpeech() else {
+                    check(AudioTrack.instances.first().playbackHeadPosition==0)
+                    val detector=com.littlebuddy.SpeechDetector(320,36.0)
+                    val window=EchoWindow()
+                    var voiced=0
+                    repeat(8) { block ->
+                        val frame=ShortArray(320){i->
+                            (256*kotlin.math.sin(2*Math.PI*200*(320*block+i)/16000)).toInt().toShort()
+                        }
+                        SystemClock.advance(20)
+                        if(window.feed(null,frame,frame.size,detector)){
+                            voiced++;client.frame(frame,true,SystemClock.elapsedRealtime())
+                        }
+                    }
+                    check(voiced>0)
+                    client.quiet();SystemClock.advance(301)
+                    println("TONE_BARE native_head=0 voiced_windows=$voiced fixture_hz=200")
+                }
+            },20)
         }
         if(e.phase.name=="INPUT_UNRECOGNIZED"){phaseUnknown++;serialAtTerminal=client.inputSerial;if(mode=="track_late")AudioTrack.advanceOnBuild=true}
         if(e.phase==ClientPhase.PROBE_SENT && e.revision==1L){
@@ -70,7 +89,7 @@ fun main(args:Array<String>) {
     }
     client=VoiceClient(owner,{s->
         if(s=="clarify")clarified++
-        if(waiting && mode !in setOf("independent_revoke","unknown","empty","unknown_complete","local_duplicate","local_route_late","bare_interrupted","local_input","local_candidate","local_management","local_close","local_background","local_release_failure","asset_late","track_late","local_route_active") && s in setOf("listening","waiting_incomplete","waiting_thinking","waiting_complete") && mode !in setOf("unknown_complete","late_bound"))afterWireBarrier()
+        if(waiting && mode !in setOf("independent_revoke","unknown","empty","unknown_complete","local_duplicate","local_route_late","tone_bare","bare_interrupted","local_input","local_candidate","local_management","local_close","local_background","local_release_failure","asset_late","track_late","local_route_active") && s in setOf("listening","waiting_incomplete","waiting_thinking","waiting_complete") && mode !in setOf("unknown_complete","late_bound"))afterWireBarrier()
 
     },{},{_,_->},failed={failed++;done.countDown()},requiredContract=ReleaseCompatibility.CONTRACT,
         diagnosticScope=PinDiagnostic.Scope(10,20,0),permitted={allowed},
@@ -106,7 +125,7 @@ fun main(args:Array<String>) {
             else->{
                 check(failed==0){"unrecognized wait reached the original15s failure"}
                 check(secondHead && ordinaryComplete){"natural next speech did not complete real Playback head/reply_end"}
-                if(mode in setOf("unknown","empty","unknown_complete","local_duplicate","local_route_late","bare_interrupted")){check(phaseUnknown==1 && clarified==1);check(localBegin==1 && localHead==1 && localEnd==1 && localCancel==0);check(localTrack?.state==0);check(serialAtTerminal==if(mode=="unknown_complete")2L else 1L)}
+                if(mode in setOf("unknown","empty","unknown_complete","local_duplicate","local_route_late","tone_bare","bare_interrupted")){check(phaseUnknown==1 && clarified==1);check(localBegin==1 && localHead==1 && localEnd==1 && localCancel==0);check(localTrack?.state==0);check(serialAtTerminal==if(mode=="unknown_complete")2L else 1L)}
                 else if(mode=="local_input")check(localHead==1 && localEnd==0 && localCancel==1) else check(phaseUnknown==0)
             }
         }

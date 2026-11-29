@@ -14,6 +14,66 @@ class RenderedEchoTest {
         return ShortArray(buffer.remaining()).also { buffer.get(it) }
     }
 
+    @Test fun partialReadsCannotEndAnUtteranceBetweenVadDecisions() {
+        val input = pcm("androidTest/assets/wake/command-alone.pcm") + ShortArray(640)
+        fun transitions(chunk: Int, track: RenderedEcho?): List<Pair<Int, Boolean>> {
+            val window = EchoWindow()
+            val detector = SpeechDetector(320, 36.0)
+            val changes = mutableListOf<Pair<Int, Boolean>>()
+            var previous = false
+            var end = chunk
+            while (end <= input.size) {
+                val speech = window.feed(track, input.copyOfRange(end - chunk, end), chunk, detector)
+                if (previous != speech) changes.add(end to speech)
+                previous = speech
+                end += chunk
+            }
+            return changes
+        }
+        val expected = transitions(320, null)
+        assertTrue(expected.isNotEmpty())
+        assertFalse(expected.last().second)
+        assertEquals(expected, transitions(64, null))
+        assertEquals(expected, transitions(64, RenderedEcho()))
+    }
+
+    @Test fun changingReferenceKeepsVadAlignedForIrregularReads() {
+        val input = pcm("androidTest/assets/wake/command-alone.pcm") + ShortArray(640)
+        val far = pcm("v2Debug/assets/v2-local-clarify.pcm")
+        for (pattern in listOf(intArrayOf(64, 320), intArrayOf(73, 211, 319, 17))) {
+            val baseline = SpeechDetector(320, 36.0)
+            val detector = SpeechDetector(320, 36.0)
+            val window = EchoWindow()
+            val track = RenderedEcho()
+            track.playing(true)
+            var read = 0
+            var pos = 0
+            var output = 0
+            var edges = 0
+            var previous = false
+            while (pos < input.size) {
+                val end = minOf(input.size, pos + pattern[read % pattern.size])
+                val chunk = input.copyOfRange(pos, end)
+                val active = read % 11 in 2..8
+                if (active) {
+                    val n = minOf(480, far.size - output)
+                    track.write(far, output, n)
+                    output += n
+                    track.head(output.toLong())
+                }
+                baseline.accept(chunk, chunk.size)
+                val actual = window.feed(if (active) track else null, chunk, chunk.size, detector)
+                assertEquals("pattern=${pattern.toList()} sample=$end", baseline.lastWindowSpeech, actual)
+                if (actual != previous) edges++
+                previous = actual
+                pos = end
+                read++
+            }
+            assertTrue(edges >= 2)
+            assertFalse(previous)
+        }
+    }
+
     @Test fun samePlaybackAndDetectorAcrossAcousticConditions() {
         val far = pcm("v2Debug/assets/v2-local-clarify.pcm")
         val near = pcm("androidTest/assets/wake/command-alone.pcm")
