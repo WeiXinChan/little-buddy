@@ -26,20 +26,11 @@ class RuntimeCaptureFailureTest {
    val end=System.nanoTime()+5_000_000_000
    while(System.nanoTime()<end && !cap.nativeProof.released && cap.nativeProof.frames<1050*320L){h.drain();Thread.sleep(1)}
    h.drain()
-   if(reset){assertEquals(0,failures);assertEquals(1050*320L,cap.nativeProof.frames);assertTrue(events.none{it.stage==PinDiagnostic.RuntimeStage.CAPTURE_FAILURE})}
-   else {
-    val joinEnd=System.nanoTime()+2_000_000_000
-    while(events.none{it.stage==PinDiagnostic.RuntimeStage.WORKER_JOINED} && System.nanoTime()<joinEnd){h.drain();Thread.sleep(1)}
-    h.drain();assertTrue(events.any{it.stage==PinDiagnostic.RuntimeStage.WORKER_JOINED})
-    assertTrue(cap.nativeProof.released);assertEquals("existing catch + finally owner failure notifications",2,failures);assertNull(cap.lastClockFailure)
-    val e=events.single{it.stage==PinDiagnostic.RuntimeStage.CAPTURE_FAILURE}
-    assertEquals(CapturePredicate.INPUT_CAPACITY,e.capturePredicate);assertNull(e.clockReason)
-    assertTrue(e.uploadSamples>=300000);assertEquals(0L,e.inputSerial);assertEquals(0L,e.sealedSerial)
-    println("RUNTIME_FAILURE predicate=${e.capturePredicate} uploaded=${e.uploadSamples} native=${e.nativeReturnedSamples} clock=${e.clockReason}")
-   }
+   assertEquals(0,failures);assertEquals(1050*320L,cap.nativeProof.frames)
+   assertFalse(cap.nativeProof.released);assertTrue(events.none{it.stage==PinDiagnostic.RuntimeStage.CAPTURE_FAILURE})
   }finally{cap.close();h.drain();PinDiagnostic.installRuntime(null);assertTrue(ProcessRecorders.released())}
  }
- @Test fun uninterruptedVoicedInputWithoutEndpointFailsCapacityNotClock()=run(false)
+ @Test fun stagedButNeverSentSamplesCannotRetireRecorder()=run(false)
  @Test fun completedInputSerialResetsCounterWithoutExtendingClock()=run(true)
  @Test fun ordinaryAndCriticalFloodCannotSpendFailureReservation(){for(config in listOf(false,true)){
   val b=ConfigurationEventBudget(config);var n=0

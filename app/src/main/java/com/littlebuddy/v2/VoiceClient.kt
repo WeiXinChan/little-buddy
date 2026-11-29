@@ -137,6 +137,8 @@ internal class VoiceClient(private val handler: Handler, private val status: (St
     private var compatibilityDeadline=0L
     @Volatile var isAwake = false; private set
     @Volatile var idleSerial = 0L; private set
+    private var sentInputSamples=0 // socket owner only; independent of Capture upload staging
+    private var dropUntilQuiet=false
     @Volatile var inputSerial = 0L; private set
     private var outputBusy = false
     private var responseRevision = -1L
@@ -185,7 +187,7 @@ internal class VoiceClient(private val handler: Handler, private val status: (St
     private val gate: InputGate = InputGate(waits, SystemClock::elapsedRealtime,
         { version -> lastEndpointScope=null;continuation.clear();continuedDeadline=null;phases?.clear();entryGate.clear(); childVolume.clear(); images?.inputChanged(); send("advance", "revision" to version); candidate();status("listening") },
         { version -> val seq=sequence;if(send("probe", "revision" to version)){phase(ClientPhase.PROBE_SENT,version,seq=seq);waitEvent(PinDiagnostic.RuntimeStage.INPUT_PROBE)} },
-        { version -> val seq=sequence;if(send("seal", "revision" to version))phase(ClientPhase.SEAL_SENT,version,seq=seq); inputSerial++ ; outputBusy = true;status("thinking") },
+        { version -> val seq=sequence;if(send("seal", "revision" to version)){phase(ClientPhase.SEAL_SENT,version,seq=seq); sentInputSamples=0; inputSerial++} ; outputBusy = true;status("thinking") },
         { send("wake_solo", "age_ms" to (15000L - (gateDeadline() - SystemClock.elapsedRealtime()))); outputBusy = true;status("thinking") },
         { send("thinking_prompt", "revision" to gateVersion()); status("waiting_thinking") },
         { isAwake = false; idleSerial++; interrupt(); status("wake") })
@@ -426,6 +428,7 @@ internal class VoiceClient(private val handler: Handler, private val status: (St
                         managementPending=false; managed(ManagementState.Phase.PAUSED)
                     }
                     "waiting_wake" -> if (event.has("pause") && event.isNull("pause") && managementState.waiting(scope)) {
+                        sentInputSamples=0;dropUntilQuiet=false
                         managementPending=false; isAwake=false; idleSerial++
                         managed(ManagementState.Phase.WAITING_WAKE)
                     }
@@ -516,7 +519,6 @@ internal class VoiceClient(private val handler: Handler, private val status: (St
                     if(gate.unrecognized(resolvedRevision)) {
                         interrupt() // Original mute/stop/release, epoch/sequence migration and server stop.
                         if(active && !childBlocked && permitted() && !quarantined && epoch==resolvedEpoch+1 && gate.revision==resolvedRevision) {
-                            inputSerial++ // Completed input, not a new response grant; Capture resets its per-expression counter.
                             try{phases?.event(ClientPhase.INPUT_UNRECOGNIZED,resolvedEpoch,resolvedRevision,
                                 gate.capturedLastSpeechBootMs,wireRevision=resolvedRevision)}catch(_:Throwable){}
                             if(System.nanoTime()<PinDiagnostic.inputWindowUntilNs) try {
@@ -695,14 +697,23 @@ internal class VoiceClient(private val handler: Handler, private val status: (St
         val age = SystemClock.elapsedRealtime() - capturedAt
         require(age in 0..20000) { "capture age" }
         require(count in 1..3200)
+        if(dropUntilQuiet){samples.fill(0);return}
+        if(sentInputSamples+count>300000){
+            samples.fill(0)
+            dropUntilQuiet=true
+            gate.discardOverlong()
+            interrupt() // Existing ordered epoch/stop barrier clears the peer capture without a forced seal.
+            if(active && permitted() && !childBlocked)status("listening")
+            return
+        }
         val bytes = ByteBuffer.allocate(count * 2).order(ByteOrder.LITTLE_ENDIAN)
         repeat(count) { bytes.putShort(samples[it]) }
-        send("input", "pcm" to Base64.encodeToString(bytes.array(), Base64.NO_WRAP), "speech" to speech, "age_ms" to age)
+        if(send("input", "pcm" to Base64.encodeToString(bytes.array(), Base64.NO_WRAP), "speech" to speech, "age_ms" to age))sentInputSamples+=count
         bytes.array().fill(0)
     }
     fun wake(observedAt: Long = SystemClock.elapsedRealtime(),wakeTailFrame:Long=-1,captureFrame:Long=-1,wakeRelativeMs:Long=-1) {
         if (isAwake || !active || !compatible || !permitted() || !managementState.wake()) return
-        childBlocked=false; isAwake = true; gate.wake(observedAt)
+        childBlocked=false; dropUntilQuiet=false; isAwake = true; gate.wake(observedAt)
         PinDiagnostic.runtime(PinDiagnostic.RuntimeEvent(PinDiagnostic.RuntimeStage.WAKE_ACCEPTED,diagnosticScope,
             wakeFrame=wakeTailFrame,readFrame=captureFrame,wakeRelativeMs=wakeRelativeMs,
             wakeLagMs=SystemClock.elapsedRealtime()-observedAt))
@@ -711,14 +722,14 @@ internal class VoiceClient(private val handler: Handler, private val status: (St
         status("listening")
     }
     fun frame(samples: ShortArray, speech: Boolean, capturedAt: Long = SystemClock.elapsedRealtime()) {
-        if (childBlocked || !managementState.mediaAllowed) { samples.fill(0); return }
+        if (dropUntilQuiet || childBlocked || !managementState.mediaAllowed) { samples.fill(0); return }
         if(continuation.waiting){samples.fill(0);if(speech)resumeFailed("network");return}
         if (speech && !cancelClarification()) {samples.fill(0);return}
         if (speech) gate.speech(capturedAt) else gate.quiet()
         input(samples, samples.size, speech, capturedAt)
         samples.fill(0)
     }
-    fun quiet() { if (!childBlocked) gate.quiet() }
+    fun quiet() { if (!childBlocked) { dropUntilQuiet=false;gate.quiet() } }
     fun candidate() {
         if (childBlocked || !cancelClarification()) return
         if (player.binding != null && !player.suspended) {
@@ -736,7 +747,7 @@ internal class VoiceClient(private val handler: Handler, private val status: (St
         hideImage()
         epoch++; sequence = 0; helpScope.clear(); serverScope=null; entryGate.clear(); childVolume.clear()
         if (!stopped.stopped || !stopped.released) { fail("release"); return }
-        send("stop", "intent" to intent) // Only after local native calls completed.
+        if(send("stop", "intent" to intent)){sentInputSamples=0;inputSerial++} // Only after local native calls completed.
     }
     private fun fail(code: String,pumpStep:PinDiagnostic.PumpStep=PinDiagnostic.PumpStep.NONE,retired:TransportRetirement?=null) {
         val incomplete=waitRetirement?.takeIf{code=="input_wait_expired"}

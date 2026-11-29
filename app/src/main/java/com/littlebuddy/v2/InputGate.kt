@@ -76,6 +76,10 @@ internal class InputGate(private val waits: Waits, private val now: () -> Long,
         responsePending = true; inputPending = true; responseDeadline = lastSpeech + 15000
         thinkingAt = null; excludedThinkingMs = 0
     }
+    fun discardOverlong() {
+        speaking=false;hasInput=false;probing=false;completion=null;lastDecision=null;probeCount=0
+        responsePending=false;inputPending=false;thinkingAt=null;prompted=false;soloSent=true
+    }
     fun quiet() { speaking = false }
     fun decision(version: Long, value: Completion):Boolean {
         if (!awake || version != revision || !hasInput || speaking) return false
