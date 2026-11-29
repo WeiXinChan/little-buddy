@@ -116,6 +116,7 @@ class VoicePeer:
         self.capture = bytearray()
         self.animal_cards_enabled=animal_cards_enabled is True
         self.fixed_solo_greeting=fixed_solo_greeting is True
+        self.first_wake_capture=None
         self.card_owner=None
         self.stream_asr = stream_asr is True  # opt-in server capability; no wire field
         self.stream_wake = None
@@ -163,6 +164,7 @@ class VoicePeer:
         self.expiry_notice_scope=None
 
     def clear_capture(self):
+        self.first_wake_capture=None
         self.retire_raw_asr()
         self.expression_token = object()
         self.stream_started = False
@@ -882,11 +884,15 @@ class VoicePeer:
             if self.raw_asr is not None:
                 self.raw_asr.appended()
         elif kind == 'wake':
+            if (self.stream_wake is None and self.epoch==self.revision==self.session.turn==0
+                    and not self.session.private_mode and not self.capture and not self.awaiting_input):
+                self.first_wake_capture=(self.session,self.session.connection,self.expression_token)
             self.waiting_wake=False
             self.stream_wake=(self.session,self.session.connection)
             self.stream_prewake_capture=self.expression_token if self.capture else None
             self.session.valid_interaction()
         elif kind == 'wake_solo':
+            self.first_wake_capture=None
             self.waiting_wake=False
             self.stream_wake=(self.session,self.session.connection)
             self.stream_prewake_capture=self.expression_token if self.capture else None
@@ -940,11 +946,24 @@ class VoicePeer:
                     or self.analysis[0] != self.revision or self.analysis[2] != 'complete'):
                 return
             revision, text, _, meaning = self.analysis
+            # Only consume the accepted initial keyword after ordinary ASR, endpoint
+            # and client seal. Never infer a solo wake from a missing transcript.
+            keyword_only=(self.fixed_solo_greeting and self.epoch==self.session.turn==0 and revision==1
+                          and self.first_wake_capture==(self.session,self.session.connection,self.expression_token)
+                          and not self.session.private_mode and not self.waiting_wake
+                          and not self.session.management_paused and self.prepared is None
+                          and self.generation is None and meaning in {'unknown','new_turn'}
+                          and isinstance(text,str) and text.strip().rstrip('。！!') in {'瓦力瓦力','瓦力，瓦力'}
+                          and not getattr(self.policy,'needs_local_help',lambda _:False)(text))
+            self.first_wake_capture=None
             self.clear_capture()
             self.analysis = None
             self.input_budget.resume()
             self.input_budget.remaining()
-            await self.decision(text, meaning, revision, self.input_budget.deadline)
+            if keyword_only:
+                await self.decision(None,'new_turn',revision,self.input_budget.deadline,solo_greeting=True)
+            else:
+                await self.decision(text, meaning, revision, self.input_budget.deadline)
         elif kind == 'bind':
             features=event.get('features',[])
             if not isinstance(features,list) or len(features)>1 or any(x not in {'images_v1','images_v2'} for x in features):

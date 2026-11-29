@@ -108,3 +108,34 @@ class SoloGreeting(unittest.IsolatedAsyncioTestCase):
         await self.bind_solo();await self.until('failure')
         self.assertTrue(self.peer.session.private_mode);self.assertEqual(self.reviews,1)
         self.assertFalse(self.peer.session.public)
+
+    async def test_cached_first_keyword_uses_solo_only_after_seal(self):
+        self.speech.text='瓦力，瓦力。';self.model.semantic_unknown=True
+        await self.probe(1,103);await self.until('endpoint')
+        self.assertIsNone(self.peer.prepared)
+        await self.send('seal',revision=1);await self.finish_reply()
+        self.assertEqual(self.peer.session.public,['你好呀！想聊点什么？'])
+        self.assertEqual((self.speech.calls,self.model.endpoint_calls,self.reviews),(1,1,0))
+        await self.probe(2,105);await self.until('endpoint');await self.send('seal',revision=2)
+        self.assertEqual((await self.until('decision'))['meaning'],'unknown')
+
+    async def test_cached_empty_keeps_acoustic_clarification(self):
+        self.speech.text=' '
+        await self.probe(1,103)
+        self.assertEqual((await self.until('decision'))['clarification'],'empty')
+        self.assertFalse(self.peer.prepared)
+
+    async def test_keyword_followed_by_question_supersedes_first_probe(self):
+        self.speech.text='瓦力瓦力';self.model.semantic_unknown=True
+        await self.probe(1,103);await self.until('endpoint')
+        self.speech.text='瓦力瓦力，月亮是什么？'
+        await self.probe(2,104);await self.until('endpoint')
+        await self.send('seal',revision=1);await self.send('seal',revision=2)
+        self.assertEqual((await self.until('decision'))['clarification'],'meaning')
+        self.assertIsNone(self.peer.prepared)
+
+    async def test_keyword_endpoint_failure_is_not_solo(self):
+        self.speech.text='瓦力瓦力';self.model.fail=True
+        await self.probe(1,103);await self.until('failure')
+        self.assertIsNone(self.peer.prepared)
+        self.assertFalse(any(e['type']=='audio' for e in self.wire.events))
