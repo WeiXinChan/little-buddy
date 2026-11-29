@@ -52,6 +52,28 @@ class Diagnostics(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(UnicodeEncodeError) as caught:object_json('\ud800')
         self.assertEqual(contract_code(caught.exception),'json_encoding')
 
+    async def test_factless_inputs_and_single_json_wrapper(self):
+        text = '嗯，我喜欢蓝色。'
+        body = json.dumps({'facts':[{'key':'preference','value':'我喜欢蓝色'}]})
+        model = RawModel('```json\n' + body + '\n```')
+        provider = UnifiedProviders(fixtures.Speech(), model)
+        for empty in ('', '  ', '……', '嗯。', '呃'):
+            self.assertEqual(await provider.facts(empty), [])
+        self.assertFalse(model.requests)
+        fact, = await provider.facts(text)
+        self.assertEqual(text[fact['start']:fact['end']], '我喜欢蓝色')
+        self.assertEqual(len(model.requests), 1)
+        for raw, code in (
+            ('说明\n' + model.raw, 'json_syntax'),
+            (model.raw + '\n' + model.raw, 'json_syntax'),
+            ('```json\n{"facts":[],"facts":[]}\n```', 'json_duplicate'),
+            ('```json\n' + body.replace('preference','invented') + '\n```', 'fact_key'),
+            ('```json\n' + ' '*24000 + '{}\n```', 'json_capacity'),
+        ):
+            self.assertEqual((await self.failure(raw, text))[2], code)
+        with self.assertRaises(json.JSONDecodeError):
+            object_json(model.raw)
+
     async def test_accepted_sources_keep_exact_spans_dimensions_and_no_partial_return(self):
         text='我不喜欢猫，我喜欢狗。'
         raw=json.dumps({'facts':[{'key':'preference','value':text},{'key':'rule','value':'喜欢狗','dimension':'animal'}]})

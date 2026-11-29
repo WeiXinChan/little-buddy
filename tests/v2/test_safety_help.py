@@ -108,6 +108,21 @@ class SafetyHelp(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn(value,encoded)
         self.assertEqual(len([r for r in requests if '审核下一个' in r['messages'][0]['content']]),1)
 
+    async def test_review_trace_distinguishes_denial_from_missing_verdict(self):
+        from backend.v2 import timing
+        for verdict, outcome, reason in (
+            (False, 'safety_denied', 'content_blocked'),
+            ('outage', 'failed', 'review_unavailable'),
+            ('{"allow":"true"}', 'failed', 'review_unavailable'),
+        ):
+            with self.subTest(verdict=verdict), timing.observe(timing.Trace()) as trace:
+                _, speech, events, _ = await self.exercise(verdict, text='你好呀。', mode='chat',
+                                                           sentences=['你好呀！'])
+                self.assertEqual(self.help(events)[0]['local_help']['reason'], reason)
+                self.assertFalse(speech.texts)
+                self.assertEqual([r['outcome'] for r in trace.rows if r['stage']=='whole_end'],
+                                 [outcome])
+
     async def test_timeout_malformed_and_false_are_strictly_classified(self):
         for verdict in ['timeout','{"allow":"true"}','{}','{"allow":true,"allow":false}',False]:
             with self.subTest(verdict=verdict):

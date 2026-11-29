@@ -61,6 +61,21 @@ class SoloGreeting(unittest.IsolatedAsyncioTestCase):
         await self.probe(1,103);await self.until('endpoint');await self.send('seal',revision=1);await self.finish_reply()
         self.assertEqual(self.reviews,1);self.assertEqual(self.speech.calls,1);self.assertEqual(self.peer.session.turn,2)
 
+    async def test_acknowledged_greeting_then_exact_game_invitation(self):
+        self.peer.animal_cards_enabled=True
+        self.speech.text='我们来猜动物吧'
+        await self.send('wake_solo', age_ms=0)
+        await self.finish_reply()
+        self.assertEqual(self.peer.session.public, ['你好呀！想聊点什么？'])
+        await self.probe(1,103)
+        await self.until('endpoint')
+        await self.send('seal', revision=1)
+        await self.finish_reply()
+        self.assertIsNotNone(self.peer.card_owner)
+        self.assertEqual(self.peer.session.secrets, {'answer':'兔子'})
+        self.assertEqual(self.speech.calls, 1)
+        self.assertEqual((self.model.endpoint_calls, self.reviews, self.model.requests), (0, 0, []))
+
     async def test_interrupt_before_ack_does_not_commit_greeting(self):
         await self.bind_solo();await self.until('audio');self.assertFalse(self.peer.session.public)
         self.epoch+=1;self.seq=0;await self.send('stop',intent='');await self.until('revoke')

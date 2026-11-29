@@ -53,6 +53,18 @@ async def exercise(model,*,text=TEXT,private=False,providers_hook=None):
 def help_events(events):return [e for e in events if e['type']=='failure' and e.get('code')=='safety']
 
 class FactsHelp(unittest.IsolatedAsyncioTestCase):
+    async def test_valid_fact_envelope_still_requires_independent_output_review(self):
+        model = Model('```json\n{"facts":[]}\n```')
+        def deny(providers, peer, clock):
+            async def review(text, context): return False
+            providers.review = review
+        for text in ('嗯。', '我们聊聊月亮。'):
+            with self.subTest(text=text):
+                peer, speech, events, _ = await exercise(model, text=text, providers_hook=deny)
+                self.assertEqual(help_events(events)[0]['local_help']['reason'], 'content_blocked')
+                self.assertEqual(speech.texts, [])
+                self.assertEqual(peer.session.public, [])
+
     async def test_original_failure_becomes_fixed_help_without_facts_retry_or_candidate(self):
         model=Model();peer,speech,events,clock=await exercise(model)
         self.assertEqual(peer.last_failure,dict(stage='facts',kind='ModelError',contract='fact_source_mismatch'))
