@@ -1494,24 +1494,37 @@ class VoicePeer:
                 stage = 'safety'
                 pending_guess=self.pending_guess_candidate(plan)
                 pending_visual=self.catalogue_review_intent(plan,context)
-                try:
-                    if card is None:await self.review(operation, ''.join(plan['sentences']), query=text or '',
-                                                      pending_guess=pending_guess,pending_visual=pending_visual)
-                except QualityFault:
-                    attempt=dict(initial_whole_quality_rejected=True,attempted=False,replacement_whole_approved=False)
-                    self.last_guess_quality_repair=attempt
-                    stage='plan'
-                    replacement=await self.repair_initial_guess(operation,text,plan,response_revision,accepted,attempt)
-                    if replacement is None:
-                        stage='safety'
-                        raise
-                    pending_visual=None  # guess repair only accepts tool-free plans
-                    plan=replacement
-                    self.last_guess_normalization=plan.get('_guess_normalization')
-                    stage='safety'
-                    pending_guess=self.pending_guess_candidate(plan)
-                    await self.review(operation, ''.join(plan['sentences']), query=text or '',pending_guess=pending_guess)
-                    attempt['replacement_whole_approved']=True
+                first_feedback_checked=False
+                if card is None:
+                    while True:
+                        try:
+                            await self.review(operation, ''.join(plan['sentences']), query=text or '',
+                                              pending_guess=pending_guess,pending_visual=pending_visual)
+                            if self.last_guess_quality_repair and self.last_guess_quality_repair['attempted']:
+                                self.last_guess_quality_repair['replacement_whole_approved']=True
+                            # The first segment of continued setter feedback has no played prefix.
+                            # Review it here so a pure quality denial can use the existing single repair.
+                            if (self.session.game.get('mode')=='guess' and plan.get('action')=='continue'
+                                and self.initial_guess_candidate(plan) and len(plan['sentences'])>1):
+                                if self.revision!=response_revision:raise StaleOperation()
+                                await self.review(operation,plan['sentences'][0],query=text or '',phase='segment',
+                                                  pending_guess=pending_guess,pending_visual=pending_visual)
+                                if self.revision!=response_revision:raise StaleOperation()
+                                first_feedback_checked=True
+                            break
+                        except QualityFault as fault:
+                            if self.last_guess_quality_repair is not None:raise
+                            attempt=dict(initial_whole_quality_rejected=fault.contract_detail=='quality_whole',
+                                         attempted=False,replacement_whole_approved=False)
+                            self.last_guess_quality_repair=attempt
+                            stage='plan'
+                            replacement=await self.repair_initial_guess(operation,text,plan,response_revision,accepted,attempt)
+                            stage='safety'
+                            if replacement is None:raise
+                            plan=replacement
+                            self.last_guess_normalization=plan.get('_guess_normalization')
+                            pending_visual=None
+                            pending_guess=self.pending_guess_candidate(plan)
                 # Review the fresh riddle as a unit before exposing its first PCM.
                 # Subsequent turns still project their actually played history.
                 opening_preflight=(pending_guess is not None and self.session.game.get('mode')!='guess'
@@ -1574,8 +1587,8 @@ class VoicePeer:
                 async def planned():
                     async def items():
                         nonlocal stage
-                        for sentence in plan['sentences']:
-                            if len(plan['sentences']) > 1 and not opening_preflight:
+                        for index,sentence in enumerate(plan['sentences']):
+                            if len(plan['sentences']) > 1 and not opening_preflight and not (first_feedback_checked and index==0):
                                 stage='safety'
                                 await self.review(operation, sentence, query=text or '', phase='segment',pending_guess=pending_guess,pending_visual=pending_visual)
                             yield sentence
