@@ -327,7 +327,7 @@ internal class Capture(private val assets: AssetManager, private val owner: Hand
                 } else if (voiced && now - lastSpeech <= 300) {
                     upload(readBuffered(), false)
                 } else {
-                    owner.post { if (!cancelled.get()) client.quiet() }
+                    if(!client.stageQuiet(lastCapturedAt))captureCheck(uploads.quiet(lastCapturedAt){client.quiet()},CapturePredicate.UPLOAD_QUEUE)
                     if (voiced) { voiced = false; detector = SpeechDetector(320, initialFloor = 36.0) }
                     if (!firstAfterWake) {step=CaptureReadStep.BUFFER_FOLLOW;buffered.follow()}
                 }

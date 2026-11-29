@@ -38,7 +38,7 @@ internal class RecoveryHandoff(private val now:()->Long,private val post:(Runnab
         val t=now();val b=boundary
         if(b!=null && t<b.boot)return Rejection.CLOCK_ORDER
         if(b!=null && state==State.CONNECTING && t>=b.boot+2500)return Rejection.CONNECT_DEADLINE
-        if(queue.any{it.pcm!=null && t-it.at !in 0 until 3000} ||
+        if(queue.any{t-it.at !in 0 until 3000} ||
             inFlight?.let{t-it.at !in 0 until 3000}==true)return Rejection.PCM_AGE
         return null
     }
@@ -128,15 +128,20 @@ internal class RecoveryHandoff(private val now:()->Long,private val post:(Runnab
         val target=synchronized(this){if(state==State.LIVE && allowed())client else null}
         if(target!=null)target.frame(pcm,speech,capturedAt) else pcm.fill(0)
     }
-    override fun quiet(){
-        val target=synchronized(this){
-            if(state==State.LIVE)client else {
-                if(state in setOf(State.CONNECTING,State.IMPORTING) && queue.lastOrNull()?.pcm!=null && queue.size<512)
-                    queue.addLast(Item(null,false,now()))
-                null
+    override fun stageQuiet(at:Long):Boolean {
+        var refused=false
+        synchronized(this){
+            if(state==State.LIVE)return false
+            if(state !in setOf(State.CONNECTING,State.IMPORTING) || !validLocked())refused=true
+            else if(queue.isEmpty() || queue.last().pcm!=null){
+                if(queue.size>=512)refused=true else queue.addLast(Item(null,false,at))
             }
         }
-        target?.quiet()
+        if(refused)reject() else schedule()
+        return true
+    }
+    override fun quiet(){
+        if(!stageQuiet(now()))synchronized(this){client.takeIf{state==State.LIVE && allowed()}}?.quiet()
     }
     /** Owner only; gate ticks are inhibited before wake and until the queue becomes empty. */
     fun ready(value:VoiceClient):Boolean {

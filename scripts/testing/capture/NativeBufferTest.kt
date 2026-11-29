@@ -32,6 +32,19 @@ class NativeBufferTest {
    body(c,client,errors)
   }finally{c.close();h.drain();PinDiagnostic.installRuntime(null);assertTrue(ProcessRecorders.released())}
  }
+ @Test fun coalescingCannotRefreshQuietAndRejectedDrainWipesFollowingPcm(){
+  for(mode in listOf("expired","cancel","permission")){
+   var now=0L;var allowed=true;val jobs=ArrayDeque<Runnable>();val reasons=mutableListOf<CapturePredicate>()
+   var callbacks=0
+   val q=CaptureUploads({jobs.addLast(it);true},{now},{allowed},{_,_,_->callbacks++},{reasons+=it})
+   check(q.quiet(0){callbacks++});now=999;repeat(100){check(q.quiet(now){callbacks++})}
+   val next=shortArrayOf(7);check(q.offer(listOf(next),true,now))
+   when(mode){"expired"->now=1001;"cancel"->q.cancel();else->allowed=false}
+   check(jobs.size==1);jobs.removeFirst().run()
+   assertEquals(0,callbacks);assertEquals(0,next.single().toInt())
+   assertEquals(if(mode=="expired")listOf(CapturePredicate.UPLOAD_FRAME_AGE) else emptyList(),reasons)
+  }
+ }
  @Test fun requestBacksWholeStartupUpperBoundAndCreditNeverExceedsPhysicalCapacity(){
   assertEquals(17280,NativeCaptureBuffer.requestedBytes(1280))
   assertEquals(32000,NativeCaptureBuffer.requestedBytes(31999))

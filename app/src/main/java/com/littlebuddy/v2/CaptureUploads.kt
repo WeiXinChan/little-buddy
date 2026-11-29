@@ -5,7 +5,7 @@ package com.littlebuddy.v2
 internal class CaptureUploads(private val post:(Runnable)->Boolean, private val now:()->Long,
     private val allowed:()->Boolean,private val consume:(ShortArray,Boolean,Long)->Unit,
     private val failed:(CapturePredicate)->Unit,private val capacity:Int=16000,private var maxAgeMs:Long=1000) {
-    private data class Frame(val pcm:ShortArray,val speech:Boolean,val capturedAt:Long)
+    private data class Frame(val pcm:ShortArray,val speech:Boolean,val capturedAt:Long,val quiet:(()->Unit)?=null)
     private val queue=ArrayDeque<Frame>()
     private var samples=0
     private var scheduled=false
@@ -35,6 +35,10 @@ internal class CaptureUploads(private val post:(Runnable)->Boolean, private val 
     @Synchronized fun cancel() {cancelled=true;clear()}
     private fun clear(){queue.forEach{it.pcm.fill(0)};queue.clear();samples=0;signalRoom()}
     fun offer(batch:List<ShortArray>,speech:Boolean,capturedAt:Long):Boolean {
+        return enqueue(batch,speech,capturedAt,null)
+    }
+    fun quiet(at:Long,action:()->Unit)=enqueue(emptyList(),false,at,action)
+    private fun enqueue(batch:List<ShortArray>,speech:Boolean,capturedAt:Long,quiet:(()->Unit)?):Boolean {
         var schedule=false;var failure=false
         synchronized(this) {
             val count=batch.sumOf{it.size.toLong()}
@@ -42,6 +46,10 @@ internal class CaptureUploads(private val post:(Runnable)->Boolean, private val 
                 batch.forEach{it.fill(0)}
                 failure=!cancelled && allowed();cancelled=true;clear()
             } else {
+                // Adjacent markers occupy one slot and retain the FIRST acquisition time.
+                // Every other queued marker is separated by at least one charged PCM sample.
+                if(quiet!=null && queue.lastOrNull()?.quiet==null)
+                    queue.addLast(Frame(ShortArray(0),false,capturedAt,quiet))
                 var remaining=count
                 // capturedAt is the conservative END of the whole batch. Each delivered frame's
                 // age must cover its FIRST sample, including this frame, not just later frames.
@@ -66,7 +74,7 @@ internal class CaptureUploads(private val post:(Runnable)->Boolean, private val 
             try {
                 val age=now()-frame.capturedAt
                 if(age !in 0..maxAgeMs) { cancel();failed(CapturePredicate.UPLOAD_FRAME_AGE);return }
-                if(allowed())consume(frame.pcm,frame.speech,frame.capturedAt) else cancel()
+                if(!allowed())cancel() else if(frame.quiet!=null)frame.quiet.invoke() else consume(frame.pcm,frame.speech,frame.capturedAt)
             } catch(_:Exception) {cancel();failed(CapturePredicate.UPLOAD_CONSUMER)}
             finally {frame.pcm.fill(0)}
         }
