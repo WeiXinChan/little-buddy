@@ -98,8 +98,16 @@ fun main(args:Array<String>) {
             val expected=when(mode){"unknown"->"simple";"unknown_complete"->"meaning";else->"empty"}
             check(prompt==expected)
             if(mode=="asset_late")SystemClock.advance(15001);ShortArray(48000){(it%31).toShort()}},
-        ready={client.wake();SystemClock.advance(600)},
-        completed={_,_->if(!firstRequest){firstRequest=true;newSpeech()}else{ordinaryComplete=true}})
+        ready={client.wake()
+            if(mode=="capacity"){
+                var packets=0
+                val emit=object:Runnable{override fun run(){
+                    if(packets++<100){client.frame(ShortArray(3200){12},true);owner.postDelayed(this,6)}
+                    else {client.quiet();newSpeech()}
+                }}
+                owner.post(emit)
+            }else SystemClock.advance(600)},
+        completed={_,_->if(mode=="capacity"){ordinaryComplete=true;done.countDown()}else if(!firstRequest){firstRequest=true;newSpeech()}else{ordinaryComplete=true}})
     owner.post{client.connect(args[0],"A".repeat(32))}
     try{
         check(done.await(5,TimeUnit.SECONDS)){"bounded wire barrier missing"}
@@ -108,6 +116,7 @@ fun main(args:Array<String>) {
         println("UNKNOWN_OBS mode=$mode failed=$failed pump=$pump clarify=$clarified terminal=$phaseUnknown second_head=$secondHead old_plays=${AudioTrack.instances.firstOrNull()?.plays} released=${AudioTrack.instances.firstOrNull()?.state==0}")
         if(localHead>0)check(localVolume==0.35f){"local volume bypassed current child cap"}
         when {
+            mode=="capacity" -> check(ordinaryComplete && failed==0)
             mode=="independent_revoke"->{check(localBegin==1 && localCancel==1 && localEnd==0 && failed==0)}
             mode=="local_route_active"->{check(failed==1 && localHead==1 && localEnd==0);check(failures.single().source==PinDiagnostic.FailSource.ROUTE);check(AudioTrack.instances.all{it.state==0})}
             mode=="local_background"->{check(failed==1 && localHead==1 && localEnd==0);check(AudioTrack.instances.all{it.state==0})}

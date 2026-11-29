@@ -26,24 +26,23 @@ class RuntimeCaptureFailureTest {
    val end=System.nanoTime()+5_000_000_000
    while(System.nanoTime()<end && !cap.nativeProof.released && cap.nativeProof.frames<1050*320L){h.drain();Thread.sleep(1)}
    h.drain()
-   if(reset){assertEquals(0,failures);assertEquals(1050*320L,cap.nativeProof.frames);assertTrue(events.none{it.stage==PinDiagnostic.RuntimeStage.CAPTURE_FAILURE})}
-   else {
-    val joinEnd=System.nanoTime()+2_000_000_000
-    while(events.none{it.stage==PinDiagnostic.RuntimeStage.WORKER_JOINED} && System.nanoTime()<joinEnd){h.drain();Thread.sleep(1)}
-    h.drain();assertTrue(events.any{it.stage==PinDiagnostic.RuntimeStage.WORKER_JOINED})
-    assertTrue(cap.nativeProof.released);assertEquals("existing catch + finally owner failure notifications",2,failures);assertNull(cap.lastClockFailure)
-    val e=events.single{it.stage==PinDiagnostic.RuntimeStage.CAPTURE_FAILURE}
-    assertEquals(CapturePredicate.INPUT_CAPACITY,e.capturePredicate);assertNull(e.clockReason)
-    assertTrue(e.uploadSamples>=300000);assertEquals(0L,e.inputSerial);assertEquals(0L,e.sealedSerial)
-    println("RUNTIME_FAILURE predicate=${e.capturePredicate} uploaded=${e.uploadSamples} native=${e.nativeReturnedSamples} clock=${e.clockReason}")
-   }
+   assertEquals(0,failures);assertEquals(1050*320L,cap.nativeProof.frames)
+   assertFalse(cap.nativeProof.released);assertTrue(events.none{it.stage==PinDiagnostic.RuntimeStage.CAPTURE_FAILURE})
   }finally{cap.close();h.drain();PinDiagnostic.installRuntime(null);assertTrue(ProcessRecorders.released())}
  }
- @Test fun uninterruptedVoicedInputWithoutEndpointFailsCapacityNotClock()=run(false)
+ @Test fun stagedButNeverSentSamplesCannotRetireRecorder()=run(false)
  @Test fun completedInputSerialResetsCounterWithoutExtendingClock()=run(true)
  @Test fun ordinaryAndCriticalFloodCannotSpendFailureReservation(){for(config in listOf(false,true)){
   val b=ConfigurationEventBudget(config);var n=0
   repeat(1000){if(b.general())n++;if(b.configuration())n++;if(b.critical())n++;if(b.operation())n++;if(b.phase())n++}
+  fun retirement(generation:Long,capture:Long)=PinDiagnostic.RuntimeEvent(PinDiagnostic.RuntimeStage.TRANSPORT_RETIRE,
+      PinDiagnostic.Scope(1,generation,capture),retireCause=PinDiagnostic.RetireCause.PAUSE)
+  assertFalse(b.admitRetire(retirement(0,1).copy(retireCause=null)))
+  for(g in 1L..8L){
+   assertTrue(b.admitRetire(retirement(g,1)));n++
+   assertFalse(b.admitRetire(retirement(g,2))) // same activity/transport, different recorder
+  }
+  assertFalse(b.admitRetire(retirement(9,1)))
   assertEquals(242,n);assertTrue(b.failure());assertTrue(b.failure());assertFalse(b.failure())
  }}
 }

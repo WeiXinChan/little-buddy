@@ -44,20 +44,30 @@ async def run():
   subprocess.run(['keytool','-importcert','-noprompt','-alias','fixture','-file',str(out/'cert'),'-keystore',str(out/'trust.p12'),'-storetype','PKCS12','-storepass','fixture-only'],check=True,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
   tls=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER);tls.load_cert_chain(out/'cert',out/'key')
   contract='v2-voice2-safety1-images2-volume1-management1-end1'
-  modes=['unknown'] if baseline else ['unknown','independent_revoke','unknown_complete','empty','incomplete','thinking','stop','noise','stale_epoch','stale_revision','stale_new_input','expired','management','cancel','provider','release_failure','late_bound','local_input','local_candidate','local_management','local_close','local_background','local_release_failure','asset_late','local_duplicate','local_route_late','local_route_active','bare_interrupted','tone_bare','track_late']
+  modes=['unknown'] if baseline else ['capacity','unknown','independent_revoke','unknown_complete','empty','incomplete','thinking','stop','noise','stale_epoch','stale_revision','stale_new_input','expired','management','cancel','provider','release_failure','late_bound','local_input','local_candidate','local_management','local_close','local_background','local_release_failure','asset_late','local_duplicate','local_route_late','local_route_active','bare_interrupted','tone_bare','track_late']
   if os.environ.get('UNKNOWN_CASE'):
    assert os.environ['UNKNOWN_CASE'] in modes;modes=[os.environ['UNKNOWN_CASE']]
   for mode in modes:
-   peer_errors=[];peer_facts=[]
+   peer_errors=[];peer_facts=[];wire_samples={};stop_epochs=[]
    async def peer(ws):
+    capacity_peer=None
     revision=0;epoch=0;stream=0;prepared=False;resolved=False;solo_ended=False;old_acks=0
     async def send(kind,**kw):
      event=dict(v=2,type=kind,epoch=epoch,session='a'*32,turn=0,revision=revision);event.update(kw);await ws.send(json.dumps(event))
     try:
      async for raw in ws:
       event=json.loads(raw);kind=event['type']
+      if mode=='capacity' and kind=='wake':
+       capacity_peer=VoicePeer(ws,object(),object());capacity_peer.sequence=event['seq']-1
+      if capacity_peer is not None and kind in {'wake','advance','input','stop'}:
+       before=len(capacity_peer.capture);await capacity_peer.handle(raw)
+       if kind=='stop':assert before==297600*2 and not capacity_peer.capture
+       if kind=='input' and epoch==1:assert len(capacity_peer.capture)==640;capacity_peer=None
       if kind=='scope':await send('scope',protocol_contract=contract,management_v=1,state='active')
       elif kind=='advance':revision=event['revision']
+      elif kind=='input' and mode=='capacity':
+       import base64
+       wire_samples[epoch]=wire_samples.get(epoch,0)+len(base64.b64decode(event['pcm']))//2
       elif kind=='wake_solo':await send('open')
       elif kind=='bind':
        stream+=1;player=event['player']
@@ -88,6 +98,7 @@ async def run():
        if revision==1 and mode=='unknown_complete':resolved=True;await send('decision',meaning='unknown',intent='',clarification='meaning');await send('thinking_wait')
        else:prepared=True;await send('decision',meaning='new_turn',intent='fixed-next')
       elif kind=='stop':
+       stop_epochs.append(event['epoch'])
        if mode in {'unknown','independent_revoke'} and resolved and not prepared:
         # Exercise the real stop -> session.interrupt -> commands -> TLS revoke path.
         production=VoicePeer(ws,object(),object())
@@ -116,6 +127,9 @@ async def run():
     finally:
      if process.returncode is None:
       process.kill();await process.wait()
+   if mode=='capacity':
+    assert list(wire_samples.values())==[297600,320] and len(stop_epochs)==2,(wire_samples,stop_epochs)
+    print('CAPACITY_WIRE',wire_samples,stop_epochs,flush=True)
    assert not peer_errors and len(peer_facts)==1,(mode,'peer/ACK proof failed')
    print('UNKNOWN_PEER mode='+mode+' old_acks_after_resolution='+str(peer_facts[0]['old_acks_after_resolution']),flush=True)
  print('UNKNOWN_TLS complete; controlled BOOT jumps retain production15s; no provider/phone/model',flush=True)

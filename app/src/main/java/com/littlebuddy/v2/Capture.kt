@@ -109,8 +109,9 @@ internal class Capture(private val assets: AssetManager, private val owner: Hand
                 step=CaptureReadStep.UPLOAD_ADMIT
                 checkNotNull(ledger).check()
                 val count=batch.sumOf{it.size}
-                captureCheck(uploadSamples+count<=320000,CapturePredicate.INPUT_BATCH_BOUND)
-                uploadSamples+=count
+                captureCheck(count<=16000,CapturePredicate.INPUT_BATCH_BOUND) // WakeSamples ring capacity
+                // Diagnostic only: staged/admitted PCM is not necessarily sent on the wire.
+                uploadSamples=(uploadSamples+count).coerceAtMost(320000)
                 if(!client.stage(batch,speech,lastCapturedAt))captureCheck(uploads.offer(batch,speech,lastCapturedAt),CapturePredicate.UPLOAD_QUEUE)
             }catch(failure:Exception){batch.forEach{it.fill(0)};throw failure}
         }
@@ -330,9 +331,6 @@ internal class Capture(private val assets: AssetManager, private val owner: Hand
                     if (voiced) { voiced = false; detector = SpeechDetector(320, initialFloor = 36.0) }
                     if (!firstAfterWake) {step=CaptureReadStep.BUFFER_FOLLOW;buffered.follow()}
                 }
-                // Per-expression audio is bounded. Endpoint completion resets it via
-                // the owner callback; the backend separately retains the 600s session.
-                captureCheck(uploadSamples < 300000,CapturePredicate.INPUT_CAPACITY)
             }
         } catch (error: Exception) {
             if(!cancelled.get() && runCatching{allowed()}.getOrDefault(false))terminalFailureObserved=true
