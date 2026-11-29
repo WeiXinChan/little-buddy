@@ -93,6 +93,21 @@ class Switch(unittest.IsolatedAsyncioTestCase):
     async def test_nonstory_switch_named_target(self):
         await self.nonstory_change([dict(allow=True,quality=False)],result='voice',text='我们换个游戏吧，玩联想。')
 
+    async def test_repeated_role_then_whole_quality_spends_shared_retry(self):
+        base=self.model.complete
+        plans=[]
+        async def redundant(instruction,data,*,schema):
+            value=json.loads(await base(instruction,data,schema=schema))
+            if '严格字段' in instruction:
+                plans.append(True)
+                value['guess_role']='guesser'
+            return json.dumps(value)
+        self.model.complete=redundant
+        await self.nonstory_change([dict(allow=True,quality=False)],result='voice')
+        self.assertEqual(len(plans),2)
+        self.assertEqual(self.rows[0]['choice_gate'],'retry_spent')
+        self.assertEqual(self.peer.last_failure['choice_gate'],'retry_spent')
+
     async def test_repeated_extraneous_role_switch_then_long_ordinary(self):
         base=self.model.complete
         self.model.next_plan=dict(action='change',mode='association',rules='轮流联想',roles=[],secrets={},

@@ -202,7 +202,7 @@ class FailureTLS(unittest.IsolatedAsyncioTestCase):
                         self.assertEqual(summary['old_mode'],before_game.get('mode','none'))
                         self.assertEqual({k:summary[k] for k in trace},{k:rows[0][k] for k in trace})
                     else:
-                        self.assertTrue(trace.isdisjoint(summary))
+                        self.assertTrue((trace|{'choice_gate'}).isdisjoint(summary))
                     return
                 self.assertEqual(len(rows),1)
                 self.assertEqual(t.peer.session.game,before_game);self.assertEqual(t.peer.session.public,before_public)

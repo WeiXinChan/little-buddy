@@ -1640,14 +1640,24 @@ class VoicePeer:
                             # Only an unqualified request to leave a known game can be
                             # answered with a choice; the rejected change has no effects.
                             s=operation.session; budget=operation.budget
-                            if (fault.contract_detail=='quality_whole' and accepted is True and
-                                action=='change' and s.game.get('mode')=='guess' and
-                                plan['mode'] in {'association','adventure','chat'} and not plan.get('tools') and
-                                isinstance(text,str) and text.strip().rstrip('。！？!?') in
-                                {'我们换个游戏吧','换个游戏吧','换一个游戏吧','我们换一个游戏吧'} and
-                                not shared_replanned and not operation.private_mode and not s.private_mode and
-                                not self.waiting_wake and not (s.head or s.pending or s.response_confirmed) and
-                                budget.anchor is not None and budget.read_retry_revision!=response_revision):
+                            choice_gate = None
+                            if fault.contract_detail!='quality_whole' or accepted is not True:
+                                choice_gate='not_accepted'
+                            elif action!='change' or s.game.get('mode')!='guess':
+                                choice_gate='other_action'
+                            elif plan['mode'] not in {'association','adventure','chat'} or plan.get('tools'):
+                                choice_gate='target'
+                            elif not isinstance(text,str) or text.strip().rstrip('。！？!?') not in {
+                                    '我们换个游戏吧','换个游戏吧','换一个游戏吧','我们换一个游戏吧'}:
+                                choice_gate='phrase'
+                            elif shared_replanned or budget.read_retry_revision==response_revision:
+                                choice_gate='retry_spent'
+                            elif operation.private_mode or s.private_mode or self.waiting_wake or (
+                                    s.head or s.pending or s.response_confirmed) or budget.anchor is None:
+                                choice_gate='state'
+                            if choice_gate and getattr(fault,'frontier',None)=='nonstory_plan' and failure_observer.public_scope(self,operation):
+                                fault.choice_gate=choice_gate
+                            if choice_gate is None:
                                 operation.revision=response_revision
                                 operation.ensure()
                                 if self.input_budget is not budget or operation.input_anchor!=budget.anchor:raise StaleOperation()
