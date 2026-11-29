@@ -49,11 +49,7 @@ internal class EchoWindow {
     private var windowTrack: RenderedEcho? = null
 
     fun feed(track: RenderedEcho?, samples: ShortArray, count: Int, vad: com.littlebuddy.SpeechDetector): Boolean {
-        if (track == null && filled == 0) {
-            vad.accept(samples, count)
-            return vad.detectedSpeechInRead
-        }
-        var speech = false
+        // Keep one sample clock across render-track changes, including partial windows.
         var offset = 0
         while (offset < count) {
             if (filled == 0) windowTrack = track
@@ -65,11 +61,10 @@ internal class EchoWindow {
             if (filled == mic.size) {
                 val size = windowTrack?.copyRendered(reference) ?: 0
                 vad.accept(if (matches(size)) quiet else mic, mic.size)
-                speech = vad.detectedSpeechInRead
                 filled = 0
             }
         }
-        return speech
+        return vad.lastWindowSpeech
     }
 
     // Recheck the previous acoustic path against every new sample. The head may

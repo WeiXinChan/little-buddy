@@ -74,7 +74,15 @@ class ClientPhasesTest {
                 assertFalse(b.stopEvent(scoped.copy(stage=PinDiagnostic.RuntimeStage.CLIENT_CLOSE_BEGIN)))
             }
             assertFalse(b.stopEvent(plain.copy(scope=PinDiagnostic.Scope(2,1,1))))
-            assertEquals(256,phase+general+configRows+critical+op+failure+help+8)
+            repeat(8) { transport ->
+                val retire = plain.copy(stage=PinDiagnostic.RuntimeStage.TRANSPORT_RETIRE,
+                    scope=PinDiagnostic.Scope(1,transport.toLong(),0), retireCause=PinDiagnostic.RetireCause.SESSION_EXPIRED)
+                assertTrue(b.admitRetire(retire))
+                assertFalse(b.admitRetire(retire.copy(scope=retire.scope.copy(capture=1), retireCause=PinDiagnostic.RetireCause.PAUSE)))
+            }
+            assertFalse(b.admitRetire(plain.copy(stage=PinDiagnostic.RuntimeStage.TRANSPORT_RETIRE,
+                scope=PinDiagnostic.Scope(2,0,1),retireCause=PinDiagnostic.RetireCause.TECHNICAL)))
+            assertEquals(256,phase+general+configRows+critical+op+failure+help+8+8)
         }
     }
     @Test fun throwingObserverCannotAlterBusinessCaller(){
