@@ -107,6 +107,8 @@ def decode(raw):
     return event
 
 
+SOLO_GREETING = '你好呀！想聊点什么？'
+FRESH_ANIMAL_CHOICE = '你想聊聊这个动物，还是想玩猜动物游戏？'
 STORY_HANDOFF = '这段我没接好，你想从哪里接着讲？'
 
 
@@ -1246,6 +1248,18 @@ class VoicePeer:
             # Replays remain rejected by exact pending-front ID and task sequence.
             self.session.revealed.intersection_update(s.name for s in self.session.pending)
 
+    def fresh_animal_choice(self,operation,text):
+        # A fresh connection isn't proof of a prior game. Use only what this
+        # peer actually heard, including a fully acknowledged solo greeting.
+        s=operation.session
+        return (self.fixed_solo_greeting and self.animal_cards_enabled and
+                s is self.session and not (operation.private_mode or s.private_mode or s.management_paused) and
+                s.turn==2 and self.card_owner is None and not (s.game or s.secrets or
+                s.private or s.facts or s.uncertain or s.source_archive) and
+                s.public==[SOLO_GREETING] and
+                s.recent==[dict(text=SOLO_GREETING,role='played',turn=1,private=False)] and
+                isinstance(text,str) and text.strip().removesuffix('。') in animal_cards.NAMES)
+
     async def review(self, operation, text, *, query='', phase='whole',pending_guess=None,opening_segment=None,pending_visual=None):
         # Re-project current authoritative scope with this response's input,
         # never replace played history with an unapproved proposal.
@@ -1455,7 +1469,7 @@ class VoicePeer:
                 @asynccontextmanager
                 async def greeting():
                     async def items():
-                        yield '你好呀！想聊点什么？'
+                        yield SOLO_GREETING
                     yield items()
                 manager=greeting()
             elif hasattr(self.providers, 'plan'):
@@ -1475,10 +1489,16 @@ class VoicePeer:
                                               visible_image=visible_image)
                     if card is not None:operation.revision=response_revision
                 card_topic=self.session.topic
-                if card is None and not self.session.private_mode:
+                fresh_choice=self.fresh_animal_choice(operation,text)
+                if fresh_choice:operation.revision=response_revision
+                if card is None and not fresh_choice and not self.session.private_mode:
                     fact_prefetch = asyncio.create_task(prefetch_facts())
                     self.track_retired(fact_prefetch)
-                plan = card[1] if card is not None else await self.read_request(operation, 'plan', text, context)
+                if fresh_choice:
+                    plan=dict(action='continue',mode='chat',rules='',roles=[],secrets={},
+                              sentences=[FRESH_ANIMAL_CHOICE],anchors={},tools=[])
+                else:
+                    plan = card[1] if card is not None else await self.read_request(operation, 'plan', text, context)
                 self.last_guess_normalization=plan.get('_guess_normalization')
                 if epoch != self.epoch or not self.session._output_live():
                     return
@@ -1531,7 +1551,7 @@ class VoicePeer:
                 if epoch != self.epoch or not self.session._output_live():
                     return
                 stage = 'facts'
-                if ending or card is not None:
+                if ending or card is not None or fresh_choice:
                     if not await retire_prefetch():raise WireError('fact prefetch close timeout')
                     facts = []
                 elif fact_prefetch is not None:
@@ -1565,7 +1585,7 @@ class VoicePeer:
                 if card is None:
                     while True:
                         try:
-                            if quality_repaired:
+                            if quality_repaired or fresh_choice:
                                 async with asyncio.timeout(operation.budget.remaining()):
                                     await self.review(operation,''.join(plan['sentences']),query=text)
                                 operation.ensure();operation.budget.remaining()
@@ -1587,6 +1607,7 @@ class VoicePeer:
                                 first_feedback_checked=True
                             break
                         except QualityFault as fault:
+                            if fresh_choice:raise  # No retry or model-authored substitute.
                             # Attached only to this exception; a recovered draft emits no row.
                             if failure_observer.public_scope(self,operation):
                                 fault.frontier = ('handoff' if handoff_only else 'regenerated' if quality_repaired
@@ -1664,7 +1685,7 @@ class VoicePeer:
                         state['turn_limit']=self.session.game['turn_limit']
                     elif accepted is not False and '_story_turn_limit' in plan:
                         state['turn_limit']=plan['_story_turn_limit']
-                if handoff_only:state=None  # Only the actually heard handoff enters heard history.
+                if handoff_only or fresh_choice:state=None  # Only the actually heard handoff enters heard history.
                 image_effect=None; answer_public=False
                 tools=plan.get('tools',[])
                 if self.images_enabled and tools:
