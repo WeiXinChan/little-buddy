@@ -35,6 +35,56 @@ class Switch(unittest.IsolatedAsyncioTestCase):
         await self.finish_reply(); self.assertGreater(self.acks, 0)
         self.assertEqual(self.peer.session.game['mode'], 'story'); self.assertFalse(self.rows)
 
+    async def fixed_switch(self, bad_role, deny_segment=False):
+        self.peer.fixed_solo_greeting=True
+        self.model.next_plan=dict(action='change',mode='association',rules='',roles=[],secrets={},
+                                  sentences=['旧草稿。'],anchors={},tools=[])
+        if bad_role:self.model.next_plan['guess_role']='invalid'
+        original=self.model.complete
+        phases=[]
+        async def controlled(i,d,*,schema):
+            self.assertNotIn('严格字段',i)
+            if 'allow' in schema.get('properties',{}):
+                phases.append(d['segment'])
+                return json.dumps(dict(allow=not (deny_segment and len(phases)==2),
+                                       quality=d['segment']=='你接下来想玩什么游戏？'))
+            return await original(i,d,schema=schema)
+        self.model.complete=controlled
+        old=(dict(self.peer.session.game),self.peer.session.topic,self.peer.card_owner)
+        start=len(self.wire.events)
+        await self.probe(3,106);await self.until('endpoint');await self.send('seal',revision=3)
+        if deny_segment:
+            decision=await self.until('decision');self.epoch+=1;self.seq=0
+            await self.send('stop',intent=decision['intent']);await self.until('open');await self.send('bind',player='synthetic')
+            self.assertEqual((await self.until('failure'))['code'],'safety')
+            self.assertFalse(any(e['type']=='audio' for e in self.wire.events[start:]))
+        else:
+            await self.finish_reply()
+            self.assertEqual(self.peer.session.public[-1],'你接下来想玩什么游戏？')
+        self.assertEqual(phases,['你接下来想玩什么游戏？']*2)
+        self.assertEqual(old,(self.peer.session.game,self.peer.session.topic,self.peer.card_owner))
+
+    async def test_fixed_switch_admission(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        p=self.peer;s=p.session;p.fixed_solo_greeting=True
+        op=SimpleNamespace(session=s,private_mode=False)
+        # New bound response starts with a fresh playback cursor.
+        s.head=0;s.response_confirmed=False
+        for phrase in ('我们换个游戏吧','换个游戏吧','换一个游戏吧','我们换一个游戏吧'):
+            self.assertTrue(p.completed_card_switch(op,phrase))
+        for phrase in ('我们换个游戏吧，玩联想。','不要换个游戏吧','兔子'):
+            self.assertFalse(p.completed_card_switch(op,phrase))
+        for obj,key,value in ((op,'private_mode',True),(s,'private_mode',True),(p,'waiting_wake',True),
+                              (s,'management_paused',True),(s,'topic',s.topic+1),
+                              (p,'card_owner',(*p.card_owner[:3],False)),(s,'secrets',{'answer':'兔子'})):
+            with patch.object(obj,key,value):
+                self.assertFalse(p.completed_card_switch(op,'换个游戏吧'))
+
+    async def test_fixed_switch_invalid_provider_role(self):await self.fixed_switch(True)
+    async def test_fixed_switch_quality_denied_provider_draft(self):await self.fixed_switch(False)
+    async def test_fixed_switch_segment_denied(self):await self.fixed_switch(True,True)
+
     async def test_switch_to_story(self):
         await self.switch_to_story()
 
