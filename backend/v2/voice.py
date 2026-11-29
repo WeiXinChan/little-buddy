@@ -1235,8 +1235,9 @@ class VoicePeer:
             if pending_visual is not None:context['_pending_visual']=pending_visual
             if opening_segment is not None:context['_opening_segment']=opening_segment
             verdict = await self.owned(operation, function, text, context)
-        except SafetyFault:
-            stage_timing.mark(phase+'_end',self,operation,outcome='safety_denied')
+        except SafetyFault as failure:
+            outcome = 'safety_denied' if failure.reason == 'content_blocked' else 'failed'
+            stage_timing.mark(phase+'_end',self,operation,outcome=outcome)
             raise
         except Exception:
             stage_timing.mark(phase+'_end',self,operation,outcome='failed')
