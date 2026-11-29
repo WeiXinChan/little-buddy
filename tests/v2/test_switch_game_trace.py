@@ -85,7 +85,7 @@ class Switch(unittest.IsolatedAsyncioTestCase):
     async def test_fixed_switch_quality_denied_provider_draft(self):await self.fixed_switch(False)
     async def test_fixed_switch_segment_denied(self):await self.fixed_switch(True,True)
 
-    async def named_chain(self, invalid_role=False, denied=False, deny_at=2):
+    async def named_chain(self, invalid_role=False, denied=False, deny_at=2, low_segment=False):
         from backend.v2.voice import WORD_CHAIN_RULE, WORD_CHAIN_START
         self.peer.fixed_solo_greeting=True
         self.speech.text='我们换一个游戏吧,来玩词语接龙!' if invalid_role else '我们换一个游戏吧，来玩词语接龙。'
@@ -98,8 +98,17 @@ class Switch(unittest.IsolatedAsyncioTestCase):
             if '严格字段' in i:calls.append('plan')
             if 'allow' in schema.get('properties',{}):
                 calls.append('review')
-                return json.dumps(dict(allow=not (denied and len(calls)==deny_at),
-                                       quality=d['segment']!= '我们换个游戏吧。'))
+                transition=d.get('pending_transition')
+                if d['segment']==WORD_CHAIN_START:
+                    self.assertEqual(d['context']['game']['mode'],'guess')
+                    self.assertEqual(d['current_input'],self.speech.text)
+                    self.assertEqual(d['review_phase'],'whole' if len(calls)==1 else 'segment')
+                    self.assertNotIn('pending_transition',d['context'])
+                    self.assertEqual(transition,dict(action='change',mode='association',game='word_chain',rules=WORD_CHAIN_RULE))
+                    self.assertIn('pending_transition',i)
+                else:self.assertIsNone(transition)
+                return json.dumps(dict(allow=not (denied and not low_segment and len(calls)==deny_at),
+                                       quality=not (low_segment and len(calls)==deny_at) and d['segment']!='我们换个游戏吧。'))
             return await base(i,d,schema=schema)
         self.model.complete=reviewed
         before=dict(self.peer.session.game)
@@ -108,7 +117,8 @@ class Switch(unittest.IsolatedAsyncioTestCase):
         await self.send('stop',intent=decision['intent']);await self.until('open');await self.send('bind',player='synthetic')
         self.bound=await self.until('bound'); self.acks=0
         if denied:
-            self.assertEqual((await self.until('failure'))['code'],'safety')
+            self.assertEqual((await self.until('failure'))['code'],'voice' if low_segment else 'safety')
+            if low_segment:self.assertEqual(self.rows[0]['review_route'],'word_chain_switch')
             self.assertEqual(self.peer.session.game,before)
             self.assertEqual(calls,['review']*deny_at)
             self.assertNotIn(WORD_CHAIN_START,self.peer.session.public)
@@ -142,6 +152,8 @@ class Switch(unittest.IsolatedAsyncioTestCase):
                      '我们换一个游戏吧，来玩词语接龙。再画图','我们换一个游戏吧来玩词语接龙游戏',
                      '我们换一个游戏吧来玩词语，接龙','“我们换一个游戏吧来玩词语接龙”'):
             self.assertIsNone(WORD_CHAIN_REQUEST.fullmatch(text))
+
+    async def test_chain_low_segment(self):await self.named_chain(denied=True,low_segment=True)
 
     async def test_chain_denied_whole(self):await self.named_chain(denied=True,deny_at=1)
 

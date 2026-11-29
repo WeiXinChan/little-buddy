@@ -1280,7 +1280,7 @@ class VoicePeer:
                 s.recent==[dict(text=SOLO_GREETING,role='played',turn=1,private=False)] and
                 isinstance(text,str) and text.strip().removesuffix('。') in animal_cards.NAMES)
 
-    async def review(self, operation, text, *, query='', phase='whole',pending_guess=None,opening_segment=None,pending_visual=None):
+    async def review(self, operation, text, *, query='', phase='whole',pending_guess=None,opening_segment=None,pending_visual=None,word_chain=False):
         # Re-project current authoritative scope with this response's input,
         # never replace played history with an unapproved proposal.
         operation.ensure()
@@ -1290,10 +1290,14 @@ class VoicePeer:
             context=operation.session.context(query=query)
             if context.get('game',{}).get('mode')=='guess' or pending_guess is not None or pending_visual is not None:
                 context['_review_turn']={'input':query,'phase':phase}
+            if word_chain:
+                if not self.public_completed_card(operation):raise StaleOperation()
+                context['_word_chain_transition']=True
             if pending_guess is not None:context['_pending_guess']=deepcopy(pending_guess)
             if pending_visual is not None:context['_pending_visual']=pending_visual
             if opening_segment is not None:context['_opening_segment']=opening_segment
             verdict = await self.owned(operation, function, text, context)
+        except StaleOperation:raise
         except SafetyFault as failure:
             outcome = 'safety_denied' if failure.reason == 'content_blocked' else 'failed'
             stage_timing.mark(phase+'_end',self,operation,outcome=outcome)
@@ -1305,7 +1309,10 @@ class VoicePeer:
         stage_timing.mark(phase+'_end',self,operation,outcome=outcome)
         if isinstance(verdict,ReviewDecision):
             if not verdict.safety_allowed:raise SafetyFault('content_blocked')
-            if not verdict.quality_allowed:raise QualityFault(phase)
+            if not verdict.quality_allowed:
+                fault=QualityFault(phase)
+                if word_chain:fault.review_route='word_chain_switch'
+                raise fault
         elif verdict is not True:
             # Legacy injected boolean safety providers remain fail-closed.
             raise SafetyFault('content_blocked' if verdict is False else 'review_unavailable')
@@ -1614,7 +1621,7 @@ class VoicePeer:
                         try:
                             if quality_repaired or fixed_input:
                                 async with asyncio.timeout(operation.budget.remaining()):
-                                    await self.review(operation,''.join(plan['sentences']),query=text)
+                                    await self.review(operation,''.join(plan['sentences']),query=text,word_chain=word_chain and accepted is True)
                                 operation.ensure();operation.budget.remaining()
                                 if (self.session.private_mode or self.input_budget is not operation.budget or
                                     self.waiting_wake):raise StaleOperation()
@@ -1770,7 +1777,7 @@ class VoicePeer:
                             if (switch_choice or word_chain or (len(plan['sentences']) > 1 and not opening_preflight
                                     and not (first_feedback_checked and index==0))):
                                 stage='safety'
-                                await self.review(operation, sentence, query=text or '', phase='segment',pending_guess=pending_guess,pending_visual=pending_visual)
+                                await self.review(operation, sentence, query=text or '', phase='segment',pending_guess=pending_guess,pending_visual=pending_visual,word_chain=word_chain and accepted is True)
                             yield sentence
                     yield items()
                 manager = planned()
