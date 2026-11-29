@@ -51,7 +51,7 @@ internal object PinDiagnostic {
     // Installed only by the private diagnostic adapter during an explicitly enabled test.
     @Volatile var inputWindowUntilNs = 0L
     @Volatile var inputSummary: ((String) -> Unit)? = null
-    class InputWindow(private val scope: Scope) {
+    class InputWindow(private val scope: Scope, private val session: Int, private val clock: () -> Long = System::nanoTime) {
         private var next = 0L
         private var squares = 0L
         private var samples = 0L
@@ -64,14 +64,14 @@ internal object PinDiagnostic {
         fun read(frame: ShortArray, count: Int, reads: Long, returned: Long) {
             for (i in 0 until count) { val n = frame[i].toLong(); squares += n*n }
             samples += count.coerceAtLeast(0)
-            val now = System.nanoTime()
+            val now = clock()
             if (now < next) return
             val mean = squares / maxOf(1L, samples)
             val band = when { samples == 0L -> "NO_DATA"; squares == 0L -> "ZERO"
                 mean < 32L*32 -> "LOW"; mean < 256L*256 -> "MID_LOW"
                 mean < 2048L*2048 -> "MID"; else -> "HIGH" }
-            inputSummary?.invoke("mono_ms=${now/1000000} stage=INPUT_WINDOW transport=${scope.transport} capture=${scope.capture} reads=$reads returned=$returned interval_samples=$samples rms_band=$band kws_frames=$kws hits=$hits vad_frames=$vad speech_frames=$speech")
-            next = now + 500_000_000L
+            inputSummary?.invoke("mono_ms=${now/1000000} stage=INPUT_WINDOW transport=${scope.transport} capture=${scope.capture} reads=$reads returned=$returned interval_samples=$samples rms_band=$band kws_frames=$kws hits=$hits vad_frames=$vad speech_frames=$speech session=$session")
+            next = now + 5_000_000_000L
             squares = 0; samples = 0
         }
     }

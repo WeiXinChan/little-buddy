@@ -116,8 +116,7 @@ internal class Capture(private val assets: AssetManager, private val owner: Hand
         }
         var requestedNativeFrames=0;var actualNativeFrames=0
         var nativeStartBeforeMs=-1L;var nativeStartAfterMs=-1L
-        var inputWindow = if (PinDiagnostic.inputSummary != null && System.nanoTime() < PinDiagnostic.inputWindowUntilNs)
-            PinDiagnostic.InputWindow(diagnosticScope) else null
+        var inputWindow: PinDiagnostic.InputWindow? = null
         var positiveReads=0L;var zeroReads=0L
         var nativeReadCalls=0L;var nativeReturnedSamples=0L;var lastNativeReadCount=-1
         fun nativeRead(native:AudioRecord,target:ShortArray):Int {
@@ -154,6 +153,8 @@ internal class Capture(private val assets: AssetManager, private val owner: Hand
             recorder = native
             synchronized(nativeLock){nativeHandle=native}
             check(native.state == AudioRecord.STATE_INITIALIZED)
+            if (PinDiagnostic.inputSummary != null && System.nanoTime() < PinDiagnostic.inputWindowUntilNs)
+                inputWindow = PinDiagnostic.InputWindow(diagnosticScope, native.audioSessionId)
             actualNativeFrames=native.bufferSizeInFrames
             val verifiedFrames=NativeCaptureBuffer.verifiedFrames(nativeBytes,actualNativeFrames)
             PinDiagnostic.runtime(PinDiagnostic.RuntimeEvent(PinDiagnostic.RuntimeStage.CAPTURE_BUFFER,diagnosticScope,
