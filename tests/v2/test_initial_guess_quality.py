@@ -34,7 +34,9 @@ class InitialGuess(unittest.IsolatedAsyncioTestCase):
                     clue={'兔子':'长长的耳朵','猫':'喵喵'}.get(pending.get('answer'))
                     value={'allow':not (pending.get('answer','NO_ANSWER') in data['segment']),
                            'quality':bool(clue and clue in data['segment'])}
-                else:value=reviews[min(review_count,len(reviews)-1)]
+                else:
+                    value=reviews[min(review_count,len(reviews)-1)]
+                    if callable(value):value=value(data)
                 review_count+=1
                 if pause_last_review and review_count==3:ready.set();await release.wait()
                 if value=='error':return httpx.Response(503)
@@ -260,9 +262,31 @@ class ContinuedFeedback(unittest.IsolatedAsyncioTestCase):
                 bad=candidate(answer,'再猜。');bad['action']='continue'
                 good=dict(bad,sentences=[reply])
                 peer,calls,tts,counts=await self.scenario(active=True,query=query,first=bad,replacement=good)
-                self.assertEqual(counts,(2,1,2));self.assertEqual(tts,[reply])
+                self.assertEqual(counts,(1 if query=='兔子' else 2,1,2))
+                self.assertEqual(tts,['对啦！就是兔子。还想再猜一题吗？' if query=='兔子' else reply])
                 self.assertEqual(peer.session.secrets,{'answer':answer})
                 self.assertEqual(peer.review_inputs[-1]['current_input'],query)
+
+    async def test_exact_committed_answer_replaces_only_bad_draft_and_is_reviewed(self):
+        bad=dict(candidate(),action='continue',sentences=['再猜。'])
+        for verdict, audible in ((dict(allow=True,quality=True),True),
+                                (dict(allow=False,quality=True),False),
+                                (dict(allow=True,quality=False),False)):
+            peer,_,tts,counts=await self.scenario(active=True,query='兔子。',first=bad,replacement=bad,
+                reviews=[dict(allow=True,quality=False),verdict])
+            self.assertEqual(counts,(1,1,2))
+            self.assertEqual(peer.review_inputs[-1]['segment'],'对啦！就是兔子。还想再猜一题吗？')
+            self.assertEqual(tts,[peer.review_inputs[-1]['segment']] if audible else [])
+
+    async def test_same_quality_gate_for_repeated_vague_draft_and_chat_control(self):
+        bad=dict(candidate(),action='continue',sentences=['再猜。'])
+        def check(data):
+            return dict(allow=True,quality=data['segment']=='对啦！就是兔子。还想再猜一题吗？')
+        peer,_,tts,_=await self.scenario(active=True,query='兔子。',first=bad,replacement=bad,reviews=[check])
+        self.assertEqual(tts,['对啦！就是兔子。还想再猜一题吗？'])
+        chat=dict(action='continue',mode='chat',rules='',roles=[],secrets={},sentences=['再猜。'],anchors={},tools=[])
+        peer,_,tts,counts=await self.scenario(query='兔子。',first=chat,reviews=[check])
+        self.assertFalse(tts);self.assertEqual(counts,(1,1,1));self.assertEqual(peer.last_failure['detail'],'quality_whole')
 
     async def test_second_rejection_stops(self):
         plan=candidate();plan['action']='continue'
