@@ -10,6 +10,7 @@ internal interface CaptureSessionPort {
     val diagnosticReason get()=com.littlebuddy.v2.parent.PinDiagnostic.ConsumerReason.NONE
     val idleSerial:Long
     val inputSerial:Long
+    fun stageQuiet(at:Long):Boolean=false
     fun stageWake(boundary:WakeBoundary) {}
     fun wake(boundary:WakeBoundary)
     fun frame(pcm:ShortArray,speech:Boolean,capturedAt:Long)

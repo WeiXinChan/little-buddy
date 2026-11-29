@@ -27,7 +27,7 @@ async def run():
   owner_port.write_text(text)
   media=out/'MediaPorts.kt';media.write_text((ports/'MediaPorts.kt').read_text().replace('val instances=','@JvmField var releaseFails=false;val instances=').replace('fun release(){state=0}','fun release(){if(releaseFails)error("fixture release");state=0}').replace('fun addOnRoutingChangedListener(l:AudioRouting.OnRoutingChangedListener,h:android.os.Handler){}','var savedRoute:AudioRouting.OnRoutingChangedListener?=null;fun addOnRoutingChangedListener(l:AudioRouting.OnRoutingChangedListener,h:android.os.Handler){savedRoute=l}').replace('override val routedDevice=AudioDeviceInfo()','override var routedDevice=AudioDeviceInfo()').replace('val instances=','@JvmField var advanceOnBuild=false;val instances=').replace('fun build()=AudioTrack()','fun build():AudioTrack{if(advanceOnBuild){advanceOnBuild=false;android.os.SystemClock.advance(15001)};return AudioTrack()}'))
   sources=[owner_port]+[media]+[ports/(n+'.kt') for n in ['Base64Port','JsonPort']]+[ROOT/'scripts/testing/unknown-input/RealUnknownClient.kt']
-  sources += [ROOT/'app/src/main/java/com/littlebuddy/v2'/(n+'.kt') for n in ['VoiceClient','TransportRetirement','OriginalContinuation','InputGate','AndroidTrack','ClientPhases','Playback','OutputSlot']]
+  sources += [ROOT/'app/src/main/java/com/littlebuddy/v2'/(n+'.kt') for n in ['VoiceClient','TransportRetirement','OriginalContinuation','InputGate','AndroidTrack','ClientPhases','Playback','OutputSlot','CaptureUploads']]
   sources += [ROOT/'app/src/main/java/com/littlebuddy/v2/parent/PinDiagnostic.kt']
   sources.extend([ROOT/'app/src/main/java/com/littlebuddy/SpeechDetector.kt', ROOT/'app/src/main/java/com/littlebuddy/v2/RenderedEcho.kt'])
   baseline='--baseline' in os.sys.argv or '--negative' in os.sys.argv
@@ -61,8 +61,10 @@ async def run():
        capacity_peer=VoicePeer(ws,object(),object());capacity_peer.sequence=event['seq']-1
       if capacity_peer is not None and kind in {'wake','advance','input','stop'}:
        before=len(capacity_peer.capture);await capacity_peer.handle(raw)
-       if kind=='stop':assert before==297600*2 and not capacity_peer.capture
-       if kind=='input' and epoch==1:assert len(capacity_peer.capture)==640;capacity_peer=None
+       if kind=='stop':assert before==299840*2 and not capacity_peer.capture
+       if kind=='input' and epoch==1:
+        import struct
+        assert bytes(capacity_peer.capture)==struct.pack('<320h',*range(-160,160));capacity_peer=None
       if kind=='scope':await send('scope',protocol_contract=contract,management_v=1,state='active')
       elif kind=='advance':revision=event['revision']
       elif kind=='input' and mode=='capacity':
@@ -128,7 +130,7 @@ async def run():
      if process.returncode is None:
       process.kill();await process.wait()
    if mode=='capacity':
-    assert list(wire_samples.values())==[297600,320] and len(stop_epochs)==2,(wire_samples,stop_epochs)
+    assert list(wire_samples.values())==[299840,320] and len(stop_epochs)==2,(wire_samples,stop_epochs)
     print('CAPACITY_WIRE',wire_samples,stop_epochs,flush=True)
    assert not peer_errors and len(peer_facts)==1,(mode,'peer/ACK proof failed')
    print('UNKNOWN_PEER mode='+mode+' old_acks_after_resolution='+str(peer_facts[0]['old_acks_after_resolution']),flush=True)

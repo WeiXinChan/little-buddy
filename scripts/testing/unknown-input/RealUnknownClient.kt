@@ -102,8 +102,19 @@ fun main(args:Array<String>) {
             if(mode=="capacity"){
                 var packets=0
                 val emit=object:Runnable{override fun run(){
-                    if(packets++<100){client.frame(ShortArray(3200){12},true);owner.postDelayed(this,6)}
-                    else {client.quiet();newSpeech()}
+                    if(packets++<93){client.frame(ShortArray(3200){12},true);owner.postDelayed(this,6)}
+                    else {
+                        // Hold owner dispatch across overflow, quiet and the next onset.
+                        val jobs=ArrayDeque<Runnable>();var boundaries=0
+                        val q=CaptureUploads({jobs.addLast(it);true},SystemClock::elapsedRealtime,{true},client::frame,{error("queue failure")})
+                        val at=SystemClock.elapsedRealtime()
+                        repeat(9){check(q.offer(listOf(ShortArray(320){12}),true,at))}
+                        repeat(32){check(q.quiet(at){boundaries++;client.quiet()})}
+                        check(q.offer(listOf(ShortArray(320){(it-160).toShort()}),true,at))
+                        check(q.quiet(at){boundaries++;client.quiet()})
+                        check(jobs.size==1);jobs.removeFirst().run();check(boundaries==2)
+                        SystemClock.advance(301)
+                    }
                 }}
                 owner.post(emit)
             }else SystemClock.advance(600)},
