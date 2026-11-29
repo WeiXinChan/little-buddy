@@ -14,16 +14,16 @@ internal object AndroidPinDiagnostic {
         try {
             val queue = ConcurrentLinkedQueue<String>()
             val budget = ConfigurationEventBudget(BuildConfig.CONFIGURATION_DIAGNOSTIC_ONLY)
+            val until = System.nanoTime() + 15L * 60 * 1_000_000_000
             if (Log.isLoggable("V2InputWindow", Log.DEBUG) && BuildConfig.V2_DEVICE_PRESET) {
                 val remaining = AtomicInteger(220)
-                PinDiagnostic.inputWindowUntilNs = System.nanoTime() + 90_000_000_000L
+                PinDiagnostic.inputWindowUntilNs = until
                 PinDiagnostic.inputSummary = { row ->
                     if (System.nanoTime() < PinDiagnostic.inputWindowUntilNs && remaining.getAndDecrement() > 0) queue.offer(row)
                 }
             }
             val writer = Thread({
                 // Finite lifetime; dropped events after expiry never accumulate.
-                val until = System.nanoTime() + 15L * 60 * 1_000_000_000
                 while (System.nanoTime() < until) {
                     val item = queue.poll()
                     if (item == null) LockSupport.parkNanos(100_000_000)
@@ -47,6 +47,7 @@ internal object AndroidPinDiagnostic {
             }
             PinDiagnostic.installRuntime { event ->
                 val admitted=when(event.stage) {
+                    PinDiagnostic.RuntimeStage.TRANSPORT_RETIRE -> budget.admitRetire(event)
                     PinDiagnostic.RuntimeStage.CLIENT_FAIL,PinDiagnostic.RuntimeStage.INPUT_DEADLINE,
                     PinDiagnostic.RuntimeStage.CLIENT_CLOSE_BEGIN -> budget.stopEvent(event)
                     PinDiagnostic.RuntimeStage.CAPTURE_FAILURE -> budget.failure()
@@ -59,6 +60,7 @@ internal object AndroidPinDiagnostic {
                 if(admitted) {
                     val c=event.scope
                     val detail=when(event.stage) {
+                        PinDiagnostic.RuntimeStage.TRANSPORT_RETIRE -> "retire_cause=${event.retireCause?.name} technical_reason=${event.technicalReason?.name ?: "NONE"}"
                         PinDiagnostic.RuntimeStage.CAPTURE_FAILURE -> "operation=${event.operation.name} cancelled=${event.cancelled} allowed=${event.allowed} stop_requested=${event.stopRequested} native_released=${event.nativeReleased} capture_stage=${event.captureStage.name} predicate=${event.capturePredicate.name} clock_reason=${event.clockReason?.name ?: "NONE"} upload_samples=${event.uploadSamples} native_returned_samples=${event.nativeReturnedSamples} native_read_calls=${event.nativeReadCalls} input_serial=${event.inputSerial} sealed_serial=${event.sealedSerial} read_step=${event.readStep.name} capture_port=${event.capturePort.name} consumer_state=${event.consumerState.name} consumer_reason=${event.consumerReason.name} error_kind=${event.errorKind.name} error_site=${event.errorSite.name} ledger_reads=${event.ledgerReads} prefix_position=${event.prefixPosition} last_read_count=${event.lastReadCount} positive_reads=${event.positiveReads} zero_reads=${event.zeroReads} current_transport=${event.currentTransport} current_capture=${event.currentCapture}"
                         PinDiagnostic.RuntimeStage.CAPTURE_START,PinDiagnostic.RuntimeStage.CAPTURE_CANCEL,
                         PinDiagnostic.RuntimeStage.CAPTURE_STOP_BEGIN,PinDiagnostic.RuntimeStage.CAPTURE_STOP_END,

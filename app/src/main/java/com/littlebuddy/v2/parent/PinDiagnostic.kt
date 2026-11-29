@@ -18,6 +18,7 @@ internal object PinDiagnostic {
         EXPIRY_CAPTURE_RETRY, RECOVERY_LOCAL, RECOVERY_CONNECT, RECOVERY_BIND, RECOVERY_IMPORTED, RECOVERY_HOLD, SERVICE_CUE_BEGIN, SERVICE_CUE_HEAD, SERVICE_CUE_END, SERVICE_CUE_CANCEL,
         INPUT_PROBE, ENDPOINT_DECISION, INPUT_DEADLINE, INPUT_WAIT_EXPIRED, RESUME_OFFER, RESUME_BEGIN, RESUME_ACCEPTED, RESUME_REJECTED, CAPTURE_BUFFER, CAPTURE_OPERATION, WAKE_ACCEPTED, SESSION_END, CLIENT_FAIL, CLIENT_CLOSE_BEGIN, CLIENT_CLOSE_END, TRANSPORT_RETIRE, CAPTURE_START, CAPTURE_CANCEL,
         CAPTURE_STOP_BEGIN, CAPTURE_STOP_END, CAPTURE_FAILURE, CAPTURE_RELEASE, WORKER_JOINED, FAILURE_UI_APPLY, FAILURE_UI_RETIRED }
+    enum class RetireCause { PAUSE, FOCUS_LOSS, DESTROY, PERMISSION_DENIED, MANAGEMENT_RETURN, MANAGEMENT_DEAD, SECURITY_REVOKED, EXIT_CAPTURE_FAILURE, SESSION_END, SESSION_EXPIRED, DURATION_LIMIT, INPUT_WAIT, TECHNICAL, LOCAL_HELP }
     enum class InputExpiryOrigin { NONE, PUMP, ENDPOINT, DECISION }
     enum class InputDecision { NONE, COMPLETE, INCOMPLETE, THINKING }
     enum class CapturePortKind { UNKNOWN, DIRECT, RECOVERY }
@@ -46,11 +47,11 @@ internal object PinDiagnostic {
         val capturePort:CapturePortKind=CapturePortKind.UNKNOWN,val consumerState:ConsumerState=ConsumerState.UNKNOWN,
         val consumerReason:ConsumerReason=ConsumerReason.NONE,val errorKind:Reason=Reason.OTHER_ERROR,val errorSite:Reason=Reason.SITE_UNKNOWN,
         val ledgerReads:Long=-1,val prefixPosition:Long=-1,val lastReadCount:Int=-1,val positiveReads:Long=0,val zeroReads:Long=0,
-        val inputSerial:Long=0,val sealedSerial:Long=0,val readStep:CaptureReadStep=CaptureReadStep.NONE, val acceptedHelp:AcceptedHelp?=null)
+        val inputSerial:Long=0,val sealedSerial:Long=0,val readStep:CaptureReadStep=CaptureReadStep.NONE, val acceptedHelp:AcceptedHelp?=null, val retireCause:RetireCause?=null, val technicalReason:Reason?=null)
     // Installed only by the private diagnostic adapter during an explicitly enabled test.
     @Volatile var inputWindowUntilNs = 0L
     @Volatile var inputSummary: ((String) -> Unit)? = null
-    class InputWindow(private val scope: Scope) {
+    class InputWindow(private val scope: Scope, private val session: Int, private val clock: () -> Long = System::nanoTime) {
         private var next = 0L
         private var squares = 0L
         private var samples = 0L
@@ -63,14 +64,14 @@ internal object PinDiagnostic {
         fun read(frame: ShortArray, count: Int, reads: Long, returned: Long) {
             for (i in 0 until count) { val n = frame[i].toLong(); squares += n*n }
             samples += count.coerceAtLeast(0)
-            val now = System.nanoTime()
+            val now = clock()
             if (now < next) return
             val mean = squares / maxOf(1L, samples)
             val band = when { samples == 0L -> "NO_DATA"; squares == 0L -> "ZERO"
                 mean < 32L*32 -> "LOW"; mean < 256L*256 -> "MID_LOW"
                 mean < 2048L*2048 -> "MID"; else -> "HIGH" }
-            inputSummary?.invoke("mono_ms=${now/1000000} stage=INPUT_WINDOW transport=${scope.transport} capture=${scope.capture} reads=$reads returned=$returned interval_samples=$samples rms_band=$band kws_frames=$kws hits=$hits vad_frames=$vad speech_frames=$speech")
-            next = now + 500_000_000L
+            inputSummary?.invoke("mono_ms=${now/1000000} stage=INPUT_WINDOW transport=${scope.transport} capture=${scope.capture} reads=$reads returned=$returned interval_samples=$samples rms_band=$band kws_frames=$kws hits=$hits vad_frames=$vad speech_frames=$speech session=$session")
+            next = now + 5_000_000_000L
             squares = 0; samples = 0
         }
     }
@@ -226,7 +227,7 @@ internal class ConfigurationFailure(val stage:ConfigurationDiagnostic.Stage,val 
 
 /** Independent phase/terminal/operation reservations INSIDE the original256-row cap. */
 internal class ConfigurationEventBudget(configurationOnly:Boolean) {
-    private val general=AtomicInteger(if(configurationOnly)50 else 146)
+    private val general=AtomicInteger(if(configurationOnly)42 else 138)
     private val configuration=if(configurationOnly)AtomicInteger(96) else null
     private fun admit(counter:AtomicInteger)=counter.getAndUpdate { if(it>0)it-1 else 0 }>0
     private val failure=AtomicInteger(2)
@@ -237,6 +238,13 @@ internal class ConfigurationEventBudget(configurationOnly:Boolean) {
     // One first-stop opportunity per bound tuple, capped for the lifetime of this budget.
     @Synchronized private fun firstStop(scope:PinDiagnostic.Scope):Boolean =
         scope.activity>0 && scope.transport>=0 && scope.capture>0 && stopScopes.size<8 && stopScopes.add(scope)
+    private val retireGenerations = mutableSetOf<Pair<Long, Long>>()
+    @Synchronized fun admitRetire(event:PinDiagnostic.RuntimeEvent):Boolean {
+        val scope = event.scope
+        return event.stage == PinDiagnostic.RuntimeStage.TRANSPORT_RETIRE && event.retireCause != null &&
+            scope.activity > 0 && scope.transport >= 0 && scope.capture >= 0 &&
+            retireGenerations.size < 8 && retireGenerations.add(scope.activity to scope.transport)
+    }
     fun stopEvent(event:PinDiagnostic.RuntimeEvent):Boolean {
         return if(event.stage==PinDiagnostic.RuntimeStage.CLIENT_FAIL &&
             event.source==PinDiagnostic.FailSource.SERVER_SAFETY && event.acceptedHelp!=null) admit(help)

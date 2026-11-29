@@ -23,6 +23,8 @@ internal class SpeechDetector(private val windowSamples: Int, initialFloor: Doub
     private var reverberating = false
     private var quietWindows = 0
     private var heardSpeech = false
+    // Level from the latest complete window. A short native read may produce no new decision.
+    val lastWindowSpeech: Boolean get() = voicedWindows >= 4
     var detectedSpeechInRead = false
         private set
     var energy = 0

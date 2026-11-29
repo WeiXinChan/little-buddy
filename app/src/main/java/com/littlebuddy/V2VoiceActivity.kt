@@ -1,5 +1,6 @@
 package com.littlebuddy
 
+import com.littlebuddy.v2.parent.PinDiagnostic.RetireCause
 import android.Manifest
 import android.app.Activity
 import android.app.KeyguardManager
@@ -254,7 +255,7 @@ class V2VoiceActivity : Activity() {
                 }
                 // Lost/expired connection never borrows the receipt for a replacement session.
                 runOnUiThread { if (ticket==managementRevision) {
-                    managementRequested=false; managementReturning=false; releaseAudio { quiet -> if (quiet && ticket==managementRevision) resumeConfigured() }
+                    managementRequested=false; managementReturning=false; releaseAudio(RetireCause.MANAGEMENT_RETURN) { quiet -> if (quiet && ticket==managementRevision) resumeConfigured() }
                 } }
             }
         }
@@ -263,7 +264,7 @@ class V2VoiceActivity : Activity() {
         if (ticket!=managementRevision || !foreground || !hasWindowFocus() || !managementRequested) return
         managementRequested=false; managementVisible=true; eyesAttached=false
         eyeState.revoke();eyeView?.show(EyeMood.IDLE);eyeRevision++
-        panel=AndroidParentPanel(this, { leaveManagement() }, { stopVoice() }, { connectionNotice },
+        panel=AndroidParentPanel(this, { leaveManagement() }, { releaseAudio(RetireCause.SECURITY_REVOKED) }, { connectionNotice },
             savePublicKey = { model -> publicKeyFile.begin { publish, failed ->
                 model.exportTransportKey({ com.littlebuddy.v2.transport.V2SshIdentity.load(create=true).registrationKey() }, publish, failed)
             } },
@@ -281,7 +282,7 @@ class V2VoiceActivity : Activity() {
         exitCapture=ManagementCapture(assets,owner,
             { foreground && focused && managementVisible && ticket==managementRevision },
             { runOnUiThread { if (ticket==managementRevision && managementVisible && foreground && hasWindowFocus()) panel?.exit() } },
-            { runOnUiThread { if (ticket==managementRevision) stopVoice() } }).also { it.start() }
+            { runOnUiThread { if (ticket==managementRevision) releaseAudio(RetireCause.EXIT_CAPTURE_FAILURE) } }).also { it.start() }
     } }
     private fun closeExitCapture(): Boolean {
         val old=exitCapture ?: return true
@@ -304,7 +305,7 @@ class V2VoiceActivity : Activity() {
                 if (managementReturning) {
                     managementRequested=false; managementReturning=false
                     val ticket=managementRevision
-                    releaseAudio { quiet -> if (quiet && ticket==managementRevision) { eyes(); resumeConfigured() } }
+                    releaseAudio(RetireCause.MANAGEMENT_DEAD) { quiet -> if (quiet && ticket==managementRevision) { eyes(); resumeConfigured() } }
                     return
                 }
                 if (managementRequested && !managementVisible) {
@@ -365,9 +366,9 @@ class V2VoiceActivity : Activity() {
             android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT) { back() }
     }
     private var quietLifecycleRelease = -1L
-    private fun releaseForLifecycle() {
+    private fun releaseForLifecycle(cause:RetireCause) {
         val expected = transportRevision + 1
-        releaseAudio { quiet ->
+        releaseAudio(cause) { quiet ->
             if (quiet && expected == transportRevision) {
                 quietLifecycleRelease = expected
                 if (consumeFaultReentry()) resumeConfigured()
@@ -480,7 +481,7 @@ class V2VoiceActivity : Activity() {
                 managed = { phase -> runOnUiThread { if (ticket==transportRevision) managementChanged(phase) } },
                 sessionEnded = { val expired=voice?.endedByExpiry==true;runOnUiThread { if (ticket==transportRevision && foreground && focused && !managementRequested && !managementVisible && !helpVisible) {
                     val page=++managementRevision
-                    releaseAudio { quiet -> if (quiet && ticket+1==transportRevision && page==managementRevision && foreground && focused &&
+                    releaseAudio(if (expired) RetireCause.SESSION_EXPIRED else RetireCause.SESSION_END) { quiet -> if (quiet && ticket+1==transportRevision && page==managementRevision && foreground && focused &&
                         !managementRequested && !managementVisible && !helpVisible) {
                             if(expired)expiryCaptureRestart.arm(transportRevision)
                             eyes(); resumeConfigured() } }
@@ -559,10 +560,10 @@ class V2VoiceActivity : Activity() {
                 runOnUiThread {
                     val ticket = ++managementRevision
                     if (managementVisible || managementRequested) {
-                        releaseAudio { if (ticket==managementRevision && managementRequested && !managementVisible) openManagementPage(ticket) }
+                        releaseAudio(RetireCause.DURATION_LIMIT) { if (ticket==managementRevision && managementRequested && !managementVisible) openManagementPage(ticket) }
                         return@runOnUiThread
                     }
-                    releaseAudio { quiet -> if (quiet && ticket == managementRevision && foreground && hasWindowFocus()) {
+                    releaseAudio(RetireCause.DURATION_LIMIT) { quiet -> if (quiet && ticket == managementRevision && foreground && hasWindowFocus()) {
                         Toast.makeText(this@V2VoiceActivity, "这一轮先休息一下，再玩时重新唤醒。", Toast.LENGTH_LONG).show()
                         eyes(); resumeConfigured()
                     } }
@@ -570,9 +571,10 @@ class V2VoiceActivity : Activity() {
             } else owner.postDelayed(this, 250)
         }
     }
-    private fun releaseAudio(done: (Boolean) -> Unit = {}) {
+    private fun releaseAudio(cause:RetireCause, technicalReason:PinDiagnostic.Reason?=null, done: (Boolean) -> Unit = {}) {
         expiryCaptureRestart.cancel()
-        PinDiagnostic.runtime(PinDiagnostic.RuntimeEvent(PinDiagnostic.RuntimeStage.TRANSPORT_RETIRE,diagnosticScope()))
+        PinDiagnostic.runtime(PinDiagnostic.RuntimeEvent(PinDiagnostic.RuntimeStage.TRANSPORT_RETIRE,
+            diagnosticScope(capture=capture?.diagnosticScope?.capture ?: captureRevision.get()),retireCause=cause,technicalReason=technicalReason))
         recovery.pause();recoveryTicket=null;handoff?.cancel();handoff=null;pendingWake=null
         transportRevision++;cancelRecorders();resetEyes();imageRoute?.clear()
         owner.post {
@@ -588,7 +590,6 @@ class V2VoiceActivity : Activity() {
         releaseState = if (quiet) "released" else "quarantined"
         runOnUiThread { done(quiet) }
     } }
-    private fun stopVoice() = releaseAudio()
     /** Expected terminal of one incomplete expression, not a technical FAULT or an effective response. */
     private fun retireIncompleteWait() {
         val previous=capture
@@ -596,7 +597,7 @@ class V2VoiceActivity : Activity() {
         retryGate.technicalFailure();recovery.begin()
         connectionNotice="这次等待已结束，可以再叫瓦力继续。"
         helpVisible=false;help?.stop();++managementRevision
-        releaseAudio {quiet->
+        releaseAudio(RetireCause.INPUT_WAIT) {quiet->
             if(!quiet){showTechnicalFailure(PinDiagnostic.Reason.RELEASE_FAILED);return@releaseAudio}
             if(previous?.terminalFailureObserved==true){showTechnicalFailure(PinDiagnostic.Reason.CAPTURE_FAILED);return@releaseAudio}
             if(recovery.hasEpisode() && recoveryAllowed())resumeLocalRecovery()
@@ -612,7 +613,7 @@ class V2VoiceActivity : Activity() {
         connectionNotice="连接或收音暂不可用，已暂停。退出管理可重试一次。"
         helpVisible=false; help?.stop()
         val ticket=++managementRevision
-        releaseAudio { quiet ->
+        releaseAudio(RetireCause.TECHNICAL,reason) { quiet ->
             if(quiet && recoverable && recovery.hasEpisode() && recoveryAllowed()){resumeLocalRecovery();return@releaseAudio}
             if (ticket==managementRevision && foreground && hasWindowFocus() && !managementVisible && !managementRequested) {
                 eyes(); eyeState.status(EyeToken(transportRevision,eyeRevision),"technical_failure");eyeView?.show(eyeState.mood)
@@ -626,7 +627,7 @@ class V2VoiceActivity : Activity() {
         helpVisible = true; val ticket = ++managementRevision
         eyesAttached = false
         help?.show(ParentPlaybackSettings(volume = 0), audible = false, released = false)
-        releaseAudio { quiet ->
+        releaseAudio(RetireCause.LOCAL_HELP) { quiet ->
             configurationWorker.execute {
                 val settings = runCatching { AndroidParentRuntime.helpSettings(this) }.getOrNull()
                 runOnUiThread {
@@ -650,7 +651,7 @@ class V2VoiceActivity : Activity() {
         lifecycleDiagnostic(PinDiagnostic.RuntimeStage.ACTIVITY_PAUSE)
         foreground = false;cancelRecorders(); managementRevision++; managementRequested = false
         com.littlebuddy.v2.feedback.AndroidFeedbackRuntime.record(this,com.littlebuddy.v2.feedback.LogStage.CANCEL)
-        publicKeyFile.focusLost(); panel?.pause(); helpVisible = false; help?.stop(); releaseForLifecycle(); super.onPause()
+        publicKeyFile.focusLost(); panel?.pause(); helpVisible = false; help?.stop(); releaseForLifecycle(RetireCause.PAUSE); super.onPause()
     }
     override fun onStop() {
         retryGate.activityStopped()
@@ -673,7 +674,7 @@ class V2VoiceActivity : Activity() {
         if (!hasFocus) {
             cancelRecorders()
             managementRevision++; managementRequested = false
-            publicKeyFile.focusLost(); panel?.focusLost(); helpVisible = false; help?.stop(); releaseForLifecycle()
+            publicKeyFile.focusLost(); panel?.focusLost(); helpVisible = false; help?.stop(); releaseForLifecycle(RetireCause.FOCUS_LOSS)
         } else if (foreground) {
             publicKeyFile.focusGained()
             if (managementVisible) { panel?.open(); startExitCapture(managementRevision) }
@@ -682,7 +683,7 @@ class V2VoiceActivity : Activity() {
     }
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
-        if (grantResults.any { it != PackageManager.PERMISSION_GRANTED }) stopVoice() else resumeConfigured()
+        if (grantResults.any { it != PackageManager.PERMISSION_GRANTED }) releaseAudio(RetireCause.PERMISSION_DENIED) else resumeConfigured()
     }
     @Deprecated("Deprecated in Java")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: android.content.Intent?) {
@@ -692,7 +693,7 @@ class V2VoiceActivity : Activity() {
         publicKeyFile.close()
         foreground = false;cancelRecorders(); managementRevision++; managementRequested = false
         panel?.close(); panel = null; help?.close(); help = null
-        stopVoice(); owner.post { audioThread.quitSafely() }; configurationWorker.shutdown()
+        releaseAudio(RetireCause.DESTROY); owner.post { audioThread.quitSafely() }; configurationWorker.shutdown()
         super.onDestroy()
     }
 }

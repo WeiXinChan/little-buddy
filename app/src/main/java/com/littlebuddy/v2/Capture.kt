@@ -18,7 +18,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 internal class Capture(private val assets: AssetManager, private val owner: Handler,
                        private val client: CaptureSessionPort, private val allowed: () -> Boolean = { true },
                        private val recording: (Boolean)->Unit = {},
-                       private val diagnosticScope:PinDiagnostic.Scope=PinDiagnostic.Scope(),
+                       val diagnosticScope:PinDiagnostic.Scope=PinDiagnostic.Scope(),
                        private val modelDirectory:java.io.File?=null, private val currentScope:()->PinDiagnostic.Scope={diagnosticScope},private val failed: () -> Unit) {
     constructor(assets:AssetManager,owner:Handler,client:VoiceClient,allowed:()->Boolean={true},
         recording:(Boolean)->Unit={},diagnosticScope:PinDiagnostic.Scope=PinDiagnostic.Scope(),
@@ -116,8 +116,15 @@ internal class Capture(private val assets: AssetManager, private val owner: Hand
         }
         var requestedNativeFrames=0;var actualNativeFrames=0
         var nativeStartBeforeMs=-1L;var nativeStartAfterMs=-1L
-        var inputWindow = if (PinDiagnostic.inputSummary != null && System.nanoTime() < PinDiagnostic.inputWindowUntilNs)
-            PinDiagnostic.InputWindow(diagnosticScope) else null
+        var inputWindow: PinDiagnostic.InputWindow? = null
+        // Diagnostics only: timestamps describe acquisition, not a semantic verdict.
+        var observedTail=-1L
+        var firstLivePending=false
+        fun wakeEvidence(source:String, offset:Long) {
+            if(inputWindow!=null && System.nanoTime()<PinDiagnostic.inputWindowUntilNs) try {
+                PinDiagnostic.inputSummary?.invoke("mono_ms=${System.nanoTime()/1000000} stage=WAKE_INPUT_SOURCE activity=${diagnosticScope.activity} transport=${diagnosticScope.transport} capture=${diagnosticScope.capture} tail=$observedTail source=$source offset=$offset")
+            } catch(_:Exception) { }
+        }
         var positiveReads=0L;var zeroReads=0L
         var nativeReadCalls=0L;var nativeReturnedSamples=0L;var lastNativeReadCount=-1
         fun nativeRead(native:AudioRecord,target:ShortArray):Int {
@@ -154,6 +161,8 @@ internal class Capture(private val assets: AssetManager, private val owner: Hand
             recorder = native
             synchronized(nativeLock){nativeHandle=native}
             check(native.state == AudioRecord.STATE_INITIALIZED)
+            if (PinDiagnostic.inputSummary != null && System.nanoTime() < PinDiagnostic.inputWindowUntilNs)
+                inputWindow = PinDiagnostic.InputWindow(diagnosticScope, native.audioSessionId)
             actualNativeFrames=native.bufferSizeInFrames
             val verifiedFrames=NativeCaptureBuffer.verifiedFrames(nativeBytes,actualNativeFrames)
             PinDiagnostic.runtime(PinDiagnostic.RuntimeEvent(PinDiagnostic.RuntimeStage.CAPTURE_BUFFER,diagnosticScope,
@@ -276,6 +285,9 @@ internal class Capture(private val assets: AssetManager, private val owner: Hand
                     step=CaptureReadStep.BUFFER_BEGIN
                     buffered.begin(absoluteTail)
                     firstAfterWake = true
+                    observedTail=absoluteTail; firstLivePending=true
+                    var cachedEnd=maxOf(absoluteTail,position-16000)
+                    var firstPositive=-1L
                     var continuation = false
                     // KWS can report after the first intent samples have arrived.
                     // Feed the cached tail to the real VAD, without consuming the
@@ -285,10 +297,13 @@ internal class Capture(private val assets: AssetManager, private val owner: Hand
                         try {
                             if(!cancelled.get() && allowed()) {
                                 detector.accept(cached,cached.size)
+                                cachedEnd+=cached.size
+                                if(firstPositive<0 && detector.detectedSpeechInRead)firstPositive=cachedEnd-absoluteTail
                                 continuation=continuation || detector.detectedSpeechInRead
                             }
                         } finally {cached.fill(0)}
                     }
+                    wakeEvidence(if(continuation) "cached_positive" else "cached_negative",firstPositive)
                     if (continuation) {
                         voiced = true; firstAfterWake = false
                         upload(readBuffered(), true)
@@ -300,6 +315,7 @@ internal class Capture(private val assets: AssetManager, private val owner: Hand
                 inputWindow?.classified(count,speech)
                 val now = android.os.SystemClock.elapsedRealtime()
                 if (speech) {
+                    if(firstLivePending){firstLivePending=false;wakeEvidence("first_live_positive",position-observedTail)}
                     lastSpeech = now
                     if (!voiced) {
                         voiced = true
