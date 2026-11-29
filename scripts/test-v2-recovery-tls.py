@@ -41,9 +41,18 @@ async def run():
    text=driver.read_text();driver=out/'RealRecoveryClient.kt';driver.write_text(text.replace('transportRetired={retired=true},','').replace(';if(mode!="transport_before")first.bindDiagnosticCapture(1)',''))
   sources += [driver,ROOT/'scripts/testing/recovery/TransportRetirementChecks.kt']
   sources += [capture/(n+'.kt') for n in ['Assets','Aec','Android','AbsoluteWake']]
-  wake=out/'WakePort.kt';wake_text=(capture/'Wake.kt').read_text();needle='val detectedSpeechInRead get()=!android.media.AudioRecord.silent;';assert needle in wake_text
-  wake.write_text(wake_text.replace(needle,'val detectedSpeechInRead get()=!android.media.AudioRecord.silent && android.media.AudioRecord.capturedFrames<8000;'));sources += [wake]
-  audio=out/'AudioRecordPort.kt';audio.write_text((capture/'Audio.kt').read_text().replace('object AudioFormat {const val CHANNEL_IN_MONO=1;const val ENCODING_PCM_16BIT=2}',''))
+  # Stub KWS only. Capture and RenderedEcho must link the same production VAD ABI.
+  wake=out/'WakePort.kt'
+  kws, marker, _=(capture/'Wake.kt').read_text().partition('class SpeechDetector(')
+  assert marker
+  wake.write_text(kws)
+  sources += [wake, ROOT/'app/src/main/java/com/littlebuddy/SpeechDetector.kt']
+  audio=out/'AudioRecordPort.kt'
+  audio_text=(capture/'Audio.kt').read_text().replace('object AudioFormat {const val CHANNEL_IN_MONO=1;const val ENCODING_PCM_16BIT=2}','')
+  # Supply the original half-second expression, followed by real zero PCM.
+  sample='(++sampleCounter).toShort()'
+  assert audio_text.count(sample)==1
+  audio.write_text(audio_text.replace(sample,'(if (!silent && produced < 8000) (if (produced % 2 == 0L) 900 else -900) else 0).toShort()'))
   sources += [audio]
   media.write_text(media.read_text().replace('const val CHANNEL_OUT_MONO=1;','const val CHANNEL_IN_MONO=1;const val CHANNEL_OUT_MONO=1;'))
   owner_port.write_text(owner_port.read_text().replace('object SystemClock {@JvmField var now=100000L;@JvmStatic fun elapsedRealtime()=now;@JvmStatic fun advance(ms:Long){now+=ms}}', 'object SystemClock {@JvmField var realtime=true;@JvmField var manualNow=100000L;@JvmStatic fun elapsedRealtime()=if(realtime)System.nanoTime()/1_000_000 else manualNow;@JvmStatic fun uptimeMillis()=elapsedRealtime();@JvmStatic fun advance(ms:Long){manualNow+=ms}}'))
