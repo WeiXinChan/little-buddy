@@ -58,6 +58,28 @@ class ConsumerBoundaryTest {
    if(recovery){assertEquals(PinDiagnostic.CapturePortKind.RECOVERY,e.capturePort);assertEquals(PinDiagnostic.ConsumerState.CANCELLED,e.consumerState);assertEquals(PinDiagnostic.ConsumerReason.CANCELLED,e.consumerReason)}
   }finally{cap.close();owner.drain();PinDiagnostic.installRuntime(null);assertTrue(ProcessRecorders.released())}
  }
+ @Test fun ownerFrameFailureIsIdentifiedBeforeNativeCleanup(){
+  AudioRecord.reset(12);SherpaWake.detectAfter=1
+  val owner=Handler();val scope=PinDiagnostic.Scope(1,0,1)
+  val events=java.util.concurrent.CopyOnWriteArrayList<PinDiagnostic.RuntimeEvent>()
+  val port=object:CaptureSessionPort {
+   override val idleSerial=0L;override val inputSerial=0L
+   override fun wake(boundary:WakeBoundary){}
+   override fun quiet(){}
+   override fun frame(pcm:ShortArray,speech:Boolean,capturedAt:Long){error("test consumer")}
+  }
+  PinDiagnostic.installRuntime{events+=it}
+  val cap=Capture(AssetManager(),owner,port,{true},diagnosticScope=scope){}
+  try {
+   cap.start()
+   val deadline=System.nanoTime()+2_000_000_000
+   while(System.nanoTime()<deadline && events.none{it.stage==PinDiagnostic.RuntimeStage.WORKER_JOINED}){owner.drain();Thread.sleep(1)}
+   val failure=events.indexOfFirst{it.scope==scope && it.capturePredicate==CapturePredicate.UPLOAD_CONSUMER}
+   assertTrue("scoped owner failure",failure>=0)
+   assertTrue(events.indexOfFirst{it.stage==PinDiagnostic.RuntimeStage.CAPTURE_RELEASE}>failure)
+   assertTrue(cap.nativeProof.released);assertTrue(cap.terminalFailureObserved)
+  } finally {cap.close();owner.drain();PinDiagnostic.installRuntime(null)}
+ }
  @Test fun whilePermissionErrorCannotBorrowPreviousReadLabel()=run(false,false,permissionError=true)
  @Test fun zeroReadSleepInterruptionIsNotAClockFailure()=run(false,false,interrupt=true)
  @Test fun zeroReadThenConsumerErrorCannotBorrowClockLabel()=run(false,false)

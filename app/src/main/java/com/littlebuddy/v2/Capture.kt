@@ -31,7 +31,14 @@ internal class Capture(private val assets: AssetManager, private val owner: Hand
     private val stopRequested=AtomicBoolean(false)
     private val uploads=CaptureUploads({owner.post(it)},android.os.SystemClock::elapsedRealtime,
         { !cancelled.get() && allowed() },{data,speech,at->client.frame(data,speech,at)},
-        {terminalFailureObserved=true;requestCancel();owner.post{failed()}})
+        {predicate->
+            val current=runCatching{currentScope()}.getOrDefault(PinDiagnostic.Scope())
+            PinDiagnostic.runtime(PinDiagnostic.RuntimeEvent(PinDiagnostic.RuntimeStage.CAPTURE_FAILURE,diagnosticScope,
+                captureStage=PinDiagnostic.Stage.CAPTURE_QUEUE,capturePredicate=predicate,
+                allowed=runCatching{allowed()}.getOrDefault(false),cancelled=cancelled.get(),currentTransport=current.transport,currentCapture=current.capture,
+                capturePort=client.diagnosticPort,consumerState=runCatching{client.diagnosticState}.getOrDefault(PinDiagnostic.ConsumerState.UNKNOWN)))
+            terminalFailureObserved=true;requestCancel();owner.post{failed()}
+        })
     @Volatile private var startupHandle:CaptureBootstrap?=null
     @Volatile private var operation=PinDiagnostic.CaptureOperation.NONE
     private var lastOperation=PinDiagnostic.CaptureOperation.NONE
