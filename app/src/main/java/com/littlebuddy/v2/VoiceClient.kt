@@ -677,7 +677,9 @@ internal class VoiceClient(private val handler: Handler, private val status: (St
         PinDiagnostic.runtime(PinDiagnostic.RuntimeEvent(PinDiagnostic.RuntimeStage.WAKE_ACCEPTED,diagnosticScope,
             wakeFrame=wakeTailFrame,readFrame=captureFrame,wakeRelativeMs=wakeRelativeMs,
             wakeLagMs=SystemClock.elapsedRealtime()-observedAt))
-        send("wake"); status("listening")
+        val queued = send("wake")
+        PinDiagnostic.inputSummary?.invoke("mono_ms=${System.nanoTime()/1000000} stage=WAKE_SEND transport=${diagnosticScope.transport} capture=${diagnosticScope.capture} queued=$queued")
+        status("listening")
     }
     fun frame(samples: ShortArray, speech: Boolean, capturedAt: Long = SystemClock.elapsedRealtime()) {
         if (childBlocked || !managementState.mediaAllowed) { samples.fill(0); return }

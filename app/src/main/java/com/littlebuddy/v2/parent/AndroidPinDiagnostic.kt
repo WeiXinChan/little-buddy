@@ -14,6 +14,13 @@ internal object AndroidPinDiagnostic {
         try {
             val queue = ConcurrentLinkedQueue<String>()
             val budget = ConfigurationEventBudget(BuildConfig.CONFIGURATION_DIAGNOSTIC_ONLY)
+            if (Log.isLoggable("V2InputWindow", Log.DEBUG) && BuildConfig.V2_DEVICE_PRESET) {
+                val remaining = AtomicInteger(220)
+                PinDiagnostic.inputWindowUntilNs = System.nanoTime() + 90_000_000_000L
+                PinDiagnostic.inputSummary = { row ->
+                    if (System.nanoTime() < PinDiagnostic.inputWindowUntilNs && remaining.getAndDecrement() > 0) queue.offer(row)
+                }
+            }
             val writer = Thread({
                 // Finite lifetime; dropped events after expiry never accumulate.
                 val until = System.nanoTime() + 15L * 60 * 1_000_000_000

@@ -109,6 +109,8 @@ internal class Capture(private val assets: AssetManager, private val owner: Hand
         }
         var requestedNativeFrames=0;var actualNativeFrames=0
         var nativeStartBeforeMs=-1L;var nativeStartAfterMs=-1L
+        var inputWindow = if (PinDiagnostic.inputSummary != null && System.nanoTime() < PinDiagnostic.inputWindowUntilNs)
+            PinDiagnostic.InputWindow(diagnosticScope) else null
         var positiveReads=0L;var zeroReads=0L
         var nativeReadCalls=0L;var nativeReturnedSamples=0L;var lastNativeReadCount=-1
         fun nativeRead(native:AudioRecord,target:ShortArray):Int {
@@ -119,6 +121,8 @@ internal class Capture(private val assets: AssetManager, private val owner: Hand
                 lastNativeReadCount=count
                 if(count>0)positiveReads++ else if(count==0)zeroReads++
                 if(count>0)nativeReturnedSamples=Math.addExact(nativeReturnedSamples,count.toLong())
+                if (inputWindow != null && System.nanoTime() >= PinDiagnostic.inputWindowUntilNs) inputWindow = null
+                if (count >= 0) inputWindow?.read(target,count,nativeReadCalls,nativeReturnedSamples)
                 return count
             }finally{operation=PinDiagnostic.CaptureOperation.NONE}
         }
@@ -238,6 +242,7 @@ internal class Capture(private val assets: AssetManager, private val owner: Hand
                     step=CaptureReadStep.KWS
                     operation=PinDiagnostic.CaptureOperation.KWS
                     val candidate=measured(PinDiagnostic.CaptureOperation.KWS) { wake?.accept(frame,count) }
+                    inputWindow?.decoded(count,candidate != null)
                     step=CaptureReadStep.POST_KWS
                     diagnosticStage=PinDiagnostic.Stage.CAPTURE_CLOCK
                     continuity.check()
@@ -285,6 +290,7 @@ internal class Capture(private val assets: AssetManager, private val owner: Hand
                 }
                 if (sealed != client.inputSerial) { uploadSamples = 0; sealed = client.inputSerial }
                 val speech = echoWindow.feed(client.renderReference,frame,count,detector)
+                inputWindow?.classified(count,speech)
                 val now = android.os.SystemClock.elapsedRealtime()
                 if (speech) {
                     lastSpeech = now

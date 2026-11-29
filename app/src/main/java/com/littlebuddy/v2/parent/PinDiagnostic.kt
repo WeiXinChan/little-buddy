@@ -47,6 +47,33 @@ internal object PinDiagnostic {
         val consumerReason:ConsumerReason=ConsumerReason.NONE,val errorKind:Reason=Reason.OTHER_ERROR,val errorSite:Reason=Reason.SITE_UNKNOWN,
         val ledgerReads:Long=-1,val prefixPosition:Long=-1,val lastReadCount:Int=-1,val positiveReads:Long=0,val zeroReads:Long=0,
         val inputSerial:Long=0,val sealedSerial:Long=0,val readStep:CaptureReadStep=CaptureReadStep.NONE, val acceptedHelp:AcceptedHelp?=null)
+    // Installed only by the private diagnostic adapter during an explicitly enabled test.
+    @Volatile var inputWindowUntilNs = 0L
+    @Volatile var inputSummary: ((String) -> Unit)? = null
+    class InputWindow(private val scope: Scope) {
+        private var next = 0L
+        private var squares = 0L
+        private var samples = 0L
+        private var kws = 0L
+        private var hits = 0
+        private var vad = 0L
+        private var speech = 0L
+        fun decoded(count: Int, hit: Boolean) { kws += count; if (hit) hits++ }
+        fun classified(count: Int, detected: Boolean) { vad += count; if (detected) speech += count }
+        fun read(frame: ShortArray, count: Int, reads: Long, returned: Long) {
+            for (i in 0 until count) { val n = frame[i].toLong(); squares += n*n }
+            samples += count.coerceAtLeast(0)
+            val now = System.nanoTime()
+            if (now < next) return
+            val mean = squares / maxOf(1L, samples)
+            val band = when { samples == 0L -> "NO_DATA"; squares == 0L -> "ZERO"
+                mean < 32L*32 -> "LOW"; mean < 256L*256 -> "MID_LOW"
+                mean < 2048L*2048 -> "MID"; else -> "HIGH" }
+            inputSummary?.invoke("mono_ms=${now/1000000} stage=INPUT_WINDOW transport=${scope.transport} capture=${scope.capture} reads=$reads returned=$returned interval_samples=$samples rms_band=$band kws_frames=$kws hits=$hits vad_frames=$vad speech_frames=$speech")
+            next = now + 500_000_000L
+            squares = 0; samples = 0
+        }
+    }
     private val activitySequence=java.util.concurrent.atomic.AtomicLong()
     fun nextActivity()=activitySequence.incrementAndGet()
     @Volatile private var runtimeSink:((RuntimeEvent)->Unit)?=null
