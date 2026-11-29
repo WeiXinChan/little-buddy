@@ -226,10 +226,16 @@ internal class ConfigurationFailure(val stage:ConfigurationDiagnostic.Stage,val 
 
 /** Independent phase/terminal/operation reservations INSIDE the original256-row cap. */
 internal class ConfigurationEventBudget(configurationOnly:Boolean) {
-    private val general=AtomicInteger(if(configurationOnly)62 else 158)
+    private val general=AtomicInteger(if(configurationOnly)58 else 154)
     private val configuration=if(configurationOnly)AtomicInteger(96) else null
     private fun admit(counter:AtomicInteger)=counter.getAndUpdate { if(it>0)it-1 else 0 }>0
     private val failure=AtomicInteger(2)
+    private val help=AtomicInteger(4)
+    fun clientFailure(event:PinDiagnostic.RuntimeEvent):Boolean {
+        return if(event.stage==PinDiagnostic.RuntimeStage.CLIENT_FAIL &&
+            event.source==PinDiagnostic.FailSource.SERVER_SAFETY && event.acceptedHelp!=null) admit(help)
+        else general()
+    }
     fun failure()=admit(failure)
     private val critical=AtomicInteger(16)
     private val operation=AtomicInteger(32)

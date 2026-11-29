@@ -59,7 +59,14 @@ class ClientPhasesTest {
             val critical=(1..1000).count{b.critical()};val op=(1..1000).count{b.operation()}
             assertEquals(48,phase);assertEquals(16,critical);assertEquals(32,op)
             val failure=(1..1000).count{b.failure()};assertEquals(2,failure)
-            assertEquals(256,phase+general+configRows+critical+op+failure)
+            val plain=PinDiagnostic.RuntimeEvent(PinDiagnostic.RuntimeStage.CLIENT_FAIL,PinDiagnostic.Scope(),
+                source=PinDiagnostic.FailSource.SERVER_SAFETY)
+            val accepted=plain.copy(acceptedHelp=PinDiagnostic.AcceptedHelp(PinDiagnostic.HelpReason.CONTENT_BLOCKED,5,6,7))
+            assertFalse(b.clientFailure(plain))
+            assertFalse(b.clientFailure(accepted.copy(source=PinDiagnostic.FailSource.NETWORK)))
+            val help=(1..1000).count{b.clientFailure(accepted)}
+            assertEquals(4,help)
+            assertEquals(256,phase+general+configRows+critical+op+failure+help)
         }
     }
     @Test fun throwingObserverCannotAlterBusinessCaller(){
