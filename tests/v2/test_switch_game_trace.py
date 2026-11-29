@@ -106,7 +106,13 @@ class Switch(unittest.IsolatedAsyncioTestCase):
                     self.assertNotIn('pending_transition',d['context'])
                     self.assertEqual(transition,dict(action='change',mode='association',game='word_chain',rules=WORD_CHAIN_RULE))
                     self.assertIn('pending_transition',i)
-                else:self.assertIsNone(transition)
+                else:
+                    self.assertIsNone(transition)
+                    self.assertEqual(d['current_input'],self.speech.text)
+                    self.assertEqual(d['context']['game']['rules'],WORD_CHAIN_RULE)
+                    previous='水果' if self.speech.text=='果树' else '树林'
+                    self.assertEqual(d['context']['_chain_move'],dict(previous_word=previous,input_word=self.speech.text))
+                    self.assertIn('先判断是否确实在报词',i)
                 return json.dumps(dict(allow=not (denied and not low_segment and len(calls)==deny_at),
                                        quality=not (low_segment and len(calls)==deny_at) and d['segment']!='我们换个游戏吧。'))
             return await base(i,d,schema=schema)
@@ -142,6 +148,43 @@ class Switch(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(calls,['plan','review'])
             self.assertEqual(self.peer.session.public[-1],reply)
             self.assertEqual(self.peer.session.game['rules'],WORD_CHAIN_RULE)
+
+    async def test_wrong_chain_head_refused_without_retry(self):
+        from backend.v2.voice import Operation,WORD_CHAIN_RULE
+        base=self.model.complete
+        await self.named_chain()
+        session=self.peer.session
+        op=Operation(self.peer,self.epoch,self.peer.revision)
+        for private in (True,False):
+            op.private_mode=private
+            op.cancelled=not private
+            self.assertIsNone(self.peer.word_chain_move(op,'苹果',session.context()))
+        self.speech.text='苹果'
+        self.model.next_plan=dict(action='continue',mode='association',rules=WORD_CHAIN_RULE,roles=[],
+                                  secrets={},sentences=['接对了。'],anchors={},tools=[])
+        calls=[]
+        async def controlled(i,d,*,schema):
+            move=dict(previous_word='地球',input_word='苹果')
+            if '严格字段' in i:
+                self.assertEqual(d['context']['_chain_move'],move)
+                self.assertIn('接错时提醒',i)
+                calls.append('plan')
+            if 'allow' in schema.get('properties',{}):
+                self.assertEqual(d['context']['_chain_move'],move)
+                self.assertEqual(d['current_input'],'苹果')
+                calls.append('review')
+                return json.dumps(dict(allow=True,quality=False))
+            return await base(i,d,schema=schema)
+        self.model.complete=controlled
+        heard=list(session.public)
+        start=len(self.wire.events)
+        await self.probe(6,112);await self.until('endpoint');await self.send('seal',revision=6)
+        decision=await self.until('decision');self.epoch+=1;self.seq=0
+        await self.send('stop',intent=decision['intent']);await self.until('open');await self.send('bind',player='synthetic')
+        self.assertEqual((await self.until('failure'))['code'],'voice')
+        self.assertFalse(any(e['type']=='audio' for e in self.wire.events[start:]))
+        self.assertEqual(session.public,heard)
+        self.assertEqual(calls,['plan','review'])
 
     def test_named_chain_punctuation_boundaries(self):
         from backend.v2.voice import WORD_CHAIN_REQUEST
