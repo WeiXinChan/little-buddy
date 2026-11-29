@@ -12,7 +12,15 @@ from backend.v2.safety import REASONS, SafetyFault
 
 STAGES=frozenset({'asr','endpoint','bind','input_policy','plan','facts','fact_commit','safety','synthesis'})
 
-def metadata(stage,error):
+FRONTIERS=frozenset({'initial_guard','nonstory_plan','nonstory_session','not_continue','retry_spent','regenerated','handoff'})
+
+PLAN_ACTIONS=frozenset({'change','continue','leave','end','handoff','private'})
+GAME_MODES=frozenset({'guess','story','adventure','association','chat','none'})
+
+def public_scope(peer, operation):
+    return operation.session is peer.session and not (operation.private_mode or peer.session.private_mode)
+
+def metadata(stage,error,*,public=False):
     # Explicit class mapping: never serialize an arbitrary class name/message.
     from backend.v2.voice import VoiceFault,WireError
     from backend.v2.companion import ModelError
@@ -28,6 +36,11 @@ def metadata(stage,error):
         detail=enum(getattr(error,'contract_detail',None),CONTRACT_DETAILS)
     except BaseException:contract=detail='unknown'
     row=dict(stage=enum(stage,STAGES),kind=kinds.get(type(error),'unknown'),contract=contract)
+    if public and type(error) is QualityFault and detail=='quality_whole':
+        row['frontier']=enum(getattr(error,'frontier',None),FRONTIERS)
+        if row['frontier']=='nonstory_plan':
+            row['action']=enum(getattr(error,'action',None),PLAN_ACTIONS)
+            row['old_mode']=enum(getattr(error,'old_mode',None),GAME_MODES)
     if type(error) is SafetyFault:
         row['safety_reason'] = enum(error.reason, REASONS)
     if detail!='unknown':row['detail']=detail
@@ -71,7 +84,7 @@ class PeerFailures:
                 operation.connection!=s.connection or operation.turn!=s.turn or operation.epoch!=peer.epoch or
                 operation.revision is not None and operation.revision!=peer.revision or
                 operation.output is not None and operation.output!=s.output or
-                operation.private_mode!=s.private_mode or operation.cancelled or
+                operation.private_mode or s.private_mode or operation.cancelled or
                 peer.closed or peer.quarantined or not s.active or s.management_paused or
                 s.clock()>=min(s.expires,s.heartbeat_deadline)):return
             # Re-whitelist caller-supplied metadata too; no arbitrary fields survive.
@@ -81,6 +94,10 @@ class PeerFailures:
             clean=dict(stage=enum('stage',STAGES),kind=enum('kind',KINDS),
                        contract=enum('contract',CONTRACT_FAILURES),detail=enum('detail',CONTRACT_DETAILS),
                        peer=self.ordinal,record=self.records+1,turn=number(s.turn),epoch=number(peer.epoch),revision=number(peer.revision),elapsed_ms=min(900000,max(0,round((now-window.started)*1000))))
+            if clean['kind']=='QualityFault' and clean['detail']=='quality_whole':
+                clean['frontier']=enum('frontier',FRONTIERS)
+                if clean['frontier']=='nonstory_plan':
+                    clean.update(action=enum('action',PLAN_ACTIONS),old_mode=enum('old_mode',GAME_MODES))
             if clean['kind'] == 'SafetyFault':
                 clean['safety_reason'] = enum('safety_reason', REASONS)
             self.records+=1;window.records+=1
@@ -95,12 +112,13 @@ class PeerFailures:
         except BaseException:
             window.disabled=True;window.sink=None
 
-    def timeout(self,peer,source):
+    def timeout(self,peer,source,operation=None):
         """Terminal observation may follow expiry; never grants operation authority."""
         window=self.window
         try:
             now=window.clock();s=peer.session
-            if (window.disabled or now-window.started>=900 or window.records>=16 or self.records>=4 or
+            if (s.private_mode or (operation is not None and operation.private_mode) or
+                window.disabled or now-window.started>=900 or window.records>=16 or self.records>=4 or
                 self.peer() is not peer or self.session() is not s or self.connection!=s.connection or peer.closed):return
             allowed={'input_monitor','session_monitor','input_analysis','output_generation'}
             if source not in allowed:return
@@ -130,10 +148,10 @@ class PeerFailures:
             window.disabled=True;window.sink=None
 
 
-def timeout(peer,source):
+def timeout(peer,source,operation=None):
     observer=getattr(peer,'failure_observer',None)
     if observer is None:return
-    try:observer.timeout(peer,source)
+    try:observer.timeout(peer,source,operation)
     except BaseException:pass
 
 KINDS=frozenset({'VoiceFault','WireError','ModelError','SafetyFault','QualityFault','SpeechTaskError',
@@ -146,5 +164,5 @@ def record(peer,operation,stage,error,*,revision=None):
     try:
         captured=operation.revision if revision is None else revision
         if type(captured) is not int or captured!=peer.revision:return
-        observer.record(peer,operation,metadata(stage,error))
+        if public_scope(peer,operation):observer.record(peer,operation,metadata(stage,error,public=True))
     except BaseException:pass

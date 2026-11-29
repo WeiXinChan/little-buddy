@@ -67,6 +67,15 @@ class Controls(unittest.TestCase):
                 elif change=='management':p.session.management_paused=True
                 elif change=='lease':p.session.clock.now=116
                 record(p,op,'plan',RuntimeError());self.assertFalse(rows)
+    def test_private_and_transition_timeout_do_not_spend_allowance(self):
+        from backend.v2.failure_observer import timeout
+        for initial,current in ((True,True),(True,False),(False,True)):
+            p=self.peer();rows=[];w=FailureWindow(rows.append);w.attach(p)
+            p.session.private_mode=initial;op=Operation(p,0,0);p.session.private_mode=current
+            timeout(p,'output_generation',op)
+            if current:timeout(p,'session_monitor')
+            self.assertEqual((rows,w.records,p.failure_observer.records),([],0,0))
+
     def test_response_none_revision_cannot_borrow_new_revision(self):
         rows=[];p=self.peer();window=FailureWindow(rows.append);window.attach(p);op=Operation(p,0)
         p.revision=1;record(p,op,'plan',RuntimeError(),revision=0);self.assertFalse(rows)
@@ -133,7 +142,15 @@ class FailureTLS(unittest.IsolatedAsyncioTestCase):
             async with asyncio.timeout(1):
                 while t.peer.revision!=3 or t.model.endpoint_calls<3:await asyncio.sleep(0)
             t.model.release.set();await t.until('endpoint')
-            if injection=='plan':
+            if injection in ('private_enter','private_current','private_leave','public_quality'):
+                t.peer.session.private_mode=injection in ('private_current','private_leave')
+                t.model.next_plan['action']={'private_enter':'private','private_leave':'leave'}.get(injection,'continue')
+                complete=t.model.complete
+                async def low(instruction,data,*,schema=None):
+                    if 'allow' in schema.get('properties',{}):return json.dumps(dict(allow=True,quality=False))
+                    return await complete(instruction,data,schema=schema)
+                t.model.complete=low
+            elif injection=='plan':
                 t.model.next_plan['anchors']={'synthetic':True}
             elif injection=='facts':
                 t.model.extracted=[dict(key='preference',value='synthetic',source_id='bad',source_text='bad')]
@@ -170,6 +187,23 @@ class FailureTLS(unittest.IsolatedAsyncioTestCase):
                         elif event['type']=='audio':self.fail('bad candidate cannot emit audio')
                 await t.peer.generation
                 self.assertEqual(len([r for r in t.wire.events if r['type']=='audio']),before)
+                if injection.startswith('private_') or injection=='public_quality':
+                    self.assertEqual(failure['code'],'voice')
+                    self.assertEqual(t.peer.session.private_mode,injection in ('private_enter','private_current'))
+                    public=injection=='public_quality'
+                    self.assertEqual((len(rows),window.records,t.peer.failure_observer.records),(int(public),)*3)
+                    summary=t.peer.last_failure
+                    self.assertEqual((summary['stage'],summary['kind'],summary['detail']),
+                                     ('safety','QualityFault','quality_whole'))
+                    trace={'frontier','action','old_mode'}
+                    if public:
+                        self.assertEqual(summary['frontier'],'nonstory_plan')
+                        self.assertEqual(summary['action'],'continue')
+                        self.assertEqual(summary['old_mode'],before_game.get('mode','none'))
+                        self.assertEqual({k:summary[k] for k in trace},{k:rows[0][k] for k in trace})
+                    else:
+                        self.assertTrue(trace.isdisjoint(summary))
+                    return
                 self.assertEqual(len(rows),1)
                 self.assertEqual(t.peer.session.game,before_game);self.assertEqual(t.peer.session.public,before_public)
                 self.assertFalse(t.peer.session.pending)
@@ -189,6 +223,10 @@ class FailureTLS(unittest.IsolatedAsyncioTestCase):
             await t.asyncTearDown()
             self.assertFalse(t.peer.quarantined)
             self.assertFalse(any(not task.done() for task in t.peer.retired_tasks))
+    async def test_private_whole_quality_and_transitions_preserve_wire_without_rows(self):
+        for case in ('private_enter','private_current','private_leave','public_quality'):
+            with self.subTest(case=case):await self.scenario(case)
+
     async def test_intro_full_ack_then_same_text_continuation_failures(self):
         for stage in ('plan','facts','review','tts','tts_quota','plan_quota','review_quota'):
             with self.subTest(stage=stage):await self.scenario(stage)

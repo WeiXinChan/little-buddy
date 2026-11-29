@@ -38,6 +38,61 @@ class Switch(unittest.IsolatedAsyncioTestCase):
     async def test_switch_to_story(self):
         await self.switch_to_story()
 
+    async def nonstory_change(self, verdicts, *, result, text='我们换个游戏吧。'):
+        self.speech.text=text
+        rejected='我们一起来玩联想吧。'
+        self.model.next_plan=dict(action='change',mode='association',rules='轮流联想',roles=[],
+                                  secrets={},sentences=[rejected],anchors={},tools=[])
+        old=(dict(self.peer.session.game),dict(self.peer.session.secrets),self.peer.session.topic,self.peer.card_owner)
+        complete=self.model.complete
+        self._original_complete=complete
+        reviews=[]
+        async def controlled(instruction,data,*,schema):
+            if 'allow' in schema.get('properties',{}):
+                reviews.append(data)
+                return json.dumps(verdicts[len(reviews)-1])
+            return await complete(instruction,data,schema=schema)
+        self.model.complete=controlled
+        start=len(self.wire.events)
+        await self.probe(3,106);await self.until('endpoint');await self.send('seal',revision=3)
+        if result=='heard':
+            await self.finish_reply()
+            self.assertIn('你接下来想玩什么游戏？',str(self.peer.session.context()['heard']))
+            self.assertGreater(self.acks,0)
+        else:
+            decision=await self.until('decision');self.epoch+=1;self.seq=0
+            await self.send('stop',intent=decision['intent']);await self.until('open');await self.send('bind',player='synthetic')
+            self.assertEqual((await self.until('failure'))['code'],result)
+            self.assertFalse(any(e['type']=='audio' for e in self.wire.events[start:]))
+        if result=='voice':
+            self.assertEqual((self.rows[0]['frontier'],self.rows[0]['action'],self.rows[0]['old_mode']),
+                             ('nonstory_plan','change','guess'))
+        self.assertEqual(len(reviews),len(verdicts))
+        self.assertNotIn(rejected,str(self.peer.session.context()['heard']))
+        self.assertEqual(old,(self.peer.session.game,self.peer.session.secrets,self.peer.session.topic,self.peer.card_owner))
+
+    async def test_nonstory_switch_reviewed_choice(self):
+        await self.nonstory_change([dict(allow=True,quality=False),dict(allow=True,quality=True)],result='heard')
+
+        self.model.complete=self._original_complete
+        await self.switch_after_choice()
+
+    async def switch_after_choice(self):
+        self.speech.text='我们来编故事吧。'
+        self.model.next_plan=dict(action='change',mode='story',rules='轮流讲一句',roles=[],secrets={},
+                                  sentences=['我们轮流编故事吧。'],anchors={},tools=[])
+        await self.probe(4,108);await self.until('endpoint');await self.send('seal',revision=4)
+        await self.finish_reply();self.assertEqual(self.peer.session.game['mode'],'story')
+
+    async def test_nonstory_switch_denied_choice(self):
+        await self.nonstory_change([dict(allow=True,quality=False),dict(allow=False,quality=False)],result='safety')
+
+    async def test_nonstory_switch_unavailable(self):
+        await self.nonstory_change([dict(allow=True)],result='safety')
+
+    async def test_nonstory_switch_named_target(self):
+        await self.nonstory_change([dict(allow=True,quality=False)],result='voice',text='我们换个游戏吧，玩联想。')
+
     async def continue_story(self, verdict, *, corrected=None, second=None, third=None):
         await self.switch_to_story()
         self.speech.text = '我们接着讲小船的故事吧。'
@@ -106,6 +161,7 @@ class Switch(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(len(self.rows), 1)
             if final['allow'] is True and final.get('quality') is False:
                 self.assertEqual((failure['code'], self.rows[0]['detail']), ('voice', 'quality_whole'))
+                self.assertEqual(self.rows[0]['frontier'],'handoff')
                 self.assertNotIn('local_help', failure)
             else:
                 self.assertEqual(failure['code'], 'safety')
