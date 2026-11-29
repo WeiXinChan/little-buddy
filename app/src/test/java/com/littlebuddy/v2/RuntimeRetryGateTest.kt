@@ -15,6 +15,21 @@ class RuntimeRetryGateTest {
         repeat(20){resume();assertFalse(gate.technicalFailure())}
         assertEquals(1,starts)
     }
+    @Test fun foregroundFaultRequiresAStoppedVisitAndCurrentQuietRelease() {
+        for (releaseFirst in listOf(false, true)) {
+            val gate = RuntimeRetryGate()
+            gate.technicalFailure()
+            repeat(44) { assertFalse(gate.consumeReentry(true, true)) }
+            gate.activityStopped()
+            assertFalse(gate.consumeReentry(!releaseFirst, releaseFirst))
+            assertFalse(gate.automaticAllowed)
+            assertTrue(gate.consumeReentry(true, true))
+            assertTrue(gate.automaticAllowed)
+            assertFalse(gate.consumeReentry(true, true))
+            gate.technicalFailure()
+            assertFalse(gate.consumeReentry(true, true))
+        }
+    }
     @Test fun onlyExplicitParentExitAllowsOneNewAttempt(){
         val gate=RuntimeRetryGate();gate.technicalFailure();assertFalse(gate.automaticAllowed)
         gate.explicitParentRetry();assertTrue(gate.automaticAllowed)
