@@ -1021,11 +1021,11 @@ class VoicePeer:
         ensure_current()
         key=self.input_resolution_key()
         if self.input_resolution==key:return
-        if isinstance(failure,TimeoutError):failure_observer.timeout(self,'input_analysis')
+        if isinstance(failure,TimeoutError):failure_observer.timeout(self,'input_analysis',operation)
         # An already-expired expression remains a timeout with its original
         # boundary. Do not consume it through the finite unknown resolution.
         if failure is not None and operation.budget.deadline is not None and operation.session.clock()>=operation.budget.deadline:
-            if not isinstance(failure,TimeoutError):failure_observer.timeout(self,'input_analysis')
+            if not isinstance(failure,TimeoutError):failure_observer.timeout(self,'input_analysis',operation)
             await self.owned(operation,self.send,'failure',code='timeout',revision=operation.revision)
             return
         if failure is None:
@@ -1787,7 +1787,7 @@ class VoicePeer:
                                 turn=operation.turn, revision=response_revision, local_help=local_help(reason))
             else:
                 if isinstance(failure,TimeoutError) or isinstance(failure,VoiceFault) and failure.code=='timeout':
-                    failure_observer.timeout(self,'output_generation')
+                    failure_observer.timeout(self,'output_generation',operation)
                 # Recovery authority requires the prefetch close proof too.
                 await retire_prefetch()
                 if (self.session is not operation.session or epoch != self.epoch or

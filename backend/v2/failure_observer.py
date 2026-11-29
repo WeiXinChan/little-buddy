@@ -75,7 +75,7 @@ class PeerFailures:
                 operation.connection!=s.connection or operation.turn!=s.turn or operation.epoch!=peer.epoch or
                 operation.revision is not None and operation.revision!=peer.revision or
                 operation.output is not None and operation.output!=s.output or
-                operation.private_mode!=s.private_mode or operation.cancelled or
+                operation.private_mode or s.private_mode or operation.cancelled or
                 peer.closed or peer.quarantined or not s.active or s.management_paused or
                 s.clock()>=min(s.expires,s.heartbeat_deadline)):return
             # Re-whitelist caller-supplied metadata too; no arbitrary fields survive.
@@ -101,12 +101,13 @@ class PeerFailures:
         except BaseException:
             window.disabled=True;window.sink=None
 
-    def timeout(self,peer,source):
+    def timeout(self,peer,source,operation=None):
         """Terminal observation may follow expiry; never grants operation authority."""
         window=self.window
         try:
             now=window.clock();s=peer.session
-            if (window.disabled or now-window.started>=900 or window.records>=16 or self.records>=4 or
+            if (s.private_mode or (operation is not None and operation.private_mode) or
+                window.disabled or now-window.started>=900 or window.records>=16 or self.records>=4 or
                 self.peer() is not peer or self.session() is not s or self.connection!=s.connection or peer.closed):return
             allowed={'input_monitor','session_monitor','input_analysis','output_generation'}
             if source not in allowed:return
@@ -136,10 +137,10 @@ class PeerFailures:
             window.disabled=True;window.sink=None
 
 
-def timeout(peer,source):
+def timeout(peer,source,operation=None):
     observer=getattr(peer,'failure_observer',None)
     if observer is None:return
-    try:observer.timeout(peer,source)
+    try:observer.timeout(peer,source,operation)
     except BaseException:pass
 
 KINDS=frozenset({'VoiceFault','WireError','ModelError','SafetyFault','QualityFault','SpeechTaskError',
